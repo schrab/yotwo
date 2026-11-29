@@ -13,11 +13,13 @@
 ## Global Constraints
 
 - Repo is GPL-3.0; comment style matches existing code (lowercase, explanatory, explains *why*).
-- ESP-IDF: this machine has **v5.4.2** at `$IDF_PATH` (`C:\Users\schra\esp\v5.4.2`), not the v5.5.2 in AGENTS.md (that is the upstream author's Mac). Build must pass on what is installed; if v5.4.2 cannot build the firmware, install v5.5.2 per Task 0.
+- **Environment split (two clones of this repo):** all builds, host tests, `python3` and the simulator run in the **WSL Ubuntu clone at `~/yotwo`** (Task 0 installs ESP-IDF v5.5.2 there, per `docs/building.md`). The **Windows checkout** `C:\Users\schra\Developer\yotwo` (this session) is for git and the hardware side: flashing and serial capture on **COM11**. Build artifacts cross over with a copy (e.g. `cp build/yotwo.bin /mnt/c/Users/schra/Developer/yotwo/build/`) before each esptool call. From Git Bash, WSL commands run as `wsl -e bash -lc '...'`.
+- Serial capture is `python -m serial.tools.miniterm COM11 115200` from Git Bash (pyserial ships with esptool; exit with Ctrl-]) — the Windows ESP-IDF is not used. Crash backtraces decode in WSL with its xtensa `addr2line` on the ELF copied over the same way.
+- ESP-IDF version is **v5.5.2** (as AGENTS.md and `docs/building.md` say), installed inside WSL by Task 0. If v5.5.2 misbehaves on this project, fall back to a v5.4.2 WSL install and record it.
 - **FFT lifetime is a global singleton**: one `fft_init(n)` size live at a time. The audio pipeline owns it (`fft_init` at boot / on window rebuild); engines only *check* it with `fft_ready(n)` and refuse to start otherwise. Host tests call `fft_init` themselves.
 - `tools/idf.sh` refuses `flash`/`erase*`. Flashing goes through esptool with the player in manual bootloader mode: hold EN to GND, tap RST to GND, release RST, release EN; then `esptool --chip esp32 --port COM11 --baud 115200 --before no-reset --after no-reset write-flash ...`. **COM11 only** (COM6 corrupts sync). Never connect the adapter's 3.3/5 V; keep the player on charge while flashing.
-- After `--after no-reset` writes, tap RST once to run the app. Monitor with `tools/idf.sh monitor -p COM11 --no-reset`.
-- `python3` is not on PATH (only `python` 3.13, numpy 2.1.3). Test commands use the shim made in Task 0: `PATH="$HOME/bin:$PATH"`.
+- After `--after no-reset` writes, tap RST once to run the app. Capture logs with `python -m serial.tools.miniterm COM11 115200` from Git Bash (Ctrl-] exits).
+- `python3` is native in WSL; numpy comes from `python3-numpy` (Task 0). The Windows-side `python` (3.13, numpy 2.1.3) exists for ad-hoc use only.
 - Host-compiled DSP files (`dsp/ring.c`, `dsp/wav.c`, `dsp/fft.c`, `dsp/fft_host.c`, `dsp/features.c`, `dsp/ps.c`, `dsp/decor.c`) must not include any ESP-IDF header; they compile on the desktop with plain `cc`.
 - DSP maths is float-only: every literal gets an `f` suffix; no `double` promotion in hot paths.
 - Nothing in the FFT hot path touches PSRAM. Audio task takes no locks. Bootloader, partition table, and the backup/restore flow are never changed.
@@ -26,62 +28,58 @@
 
 ---
 
-### Task 0: Workstation bring-up + baseline build
+### Task 0: Workstation bring-up + baseline build (WSL)
 
-**Files:** none created in-repo (environment only).
+**Files:** none created in-repo (environment only). The repo is cloned to `~/yotwo` inside WSL.
 
 **Interfaces:**
-- Produces: a working `tools/idf.sh build`, a host `gcc`, the `python3` shim. Everything downstream depends on this.
+- Produces: a WSL environment that builds the firmware (`tools/idf.sh build`), compiles and runs the host tests (`gcc`, `python3`, numpy), and copies build artifacts to the Windows checkout for flashing. Everything downstream depends on this.
 
-- [ ] **Step 1: Confirm ESP-IDF and try a baseline build of the untouched firmware**
+- [ ] **Step 1: Clone the repo in WSL and install the native packages**
+
+The user clones the repo into WSL (`git clone https://github.com/schrab/yotwo ~/yotwo`), then:
 
 ```bash
-echo "$IDF_PATH"          # expect C:\Users\schra\esp\v5.4.2 (or similar)
-cd /c/Users/schra/Developer/yotwo
-tools/idf.sh build 2>&1 | tail -5
+sudo apt update && sudo apt install -y build-essential python3-numpy git
+gcc --version | head -1      # expect Ubuntu's gcc
+python3 -c "import numpy; print(numpy.__version__)"
 ```
 
-Expected: `Project build complete.` If it fails on the IDF version (abspresso-era deps), install v5.5.2 and set `IDF_PATH` to it, then retry:
+- [ ] **Step 2: Install ESP-IDF v5.5.2 inside WSL**
 
 ```bash
 git clone -b v5.5.2 --recursive https://github.com/espressif/esp-idf.git ~/esp/v5.5.2/esp-idf
-~/esp/v5.5.2/esp-idf/install.sh esp32     # or install.bat from an ESP-IDF prompt on Windows
-export IDF_PATH="$HOME/esp/v5.5.2/esp-idf"
+~/esp/v5.5.2/esp-idf/install.sh esp32
+```
+
+(`tools/idf.sh` looks for `$IDF_PATH`, else `~/esp/v5.5.2/esp-idf` — no env vars needed. First run takes a while and downloads the xtensa toolchain.)
+
+- [ ] **Step 3: Baseline build of the untouched firmware**
+
+```bash
+cd ~/yotwo
 tools/idf.sh build 2>&1 | tail -5
 ```
 
-- [ ] **Step 2: Install a host C compiler (none exists on PATH today)**
-
-```bash
-gcc --version   # expect "command not found" before this step
-winget install -e --id BrechtSanders.WinLibs.POSIX.UCRT
-```
-
-Then add its `mingw64\bin` to PATH for Git Bash sessions (winget prints the install path). Verify:
-
-```bash
-gcc --version | head -1    # expect gcc (WinLibs ...) 13.x/14.x
-```
-
-Fallback if winget is unavailable: `wsl -e sudo apt install -y build-essential` and run the host tests via `wsl -e sh tools/tests/run_all.sh` from `/mnt/c/Users/schra/Developer/yotwo`.
-
-- [ ] **Step 3: Create the python3 shim (AGENTS.md pattern)**
-
-```bash
-mkdir -p "$HOME/bin"
-printf '#!/bin/sh\nexec python "$@"\n' > "$HOME/bin/python3"
-chmod +x "$HOME/bin/python3"
-PATH="$HOME/bin:$PATH" python3 --version   # expect Python 3.13.2
-```
+Expected: `Project build complete.` (first run sets up IDF's python environment; 10–20 minutes). If it fails for a reason that is clearly the firmware not the toolchain, record the exact error and report BLOCKED — do not try to fix the firmware here.
 
 - [ ] **Step 4: Baseline host tests pass on the untouched repo**
 
 ```bash
-cd /c/Users/schra/Developer/yotwo
-PATH="$HOME/bin:$PATH" tools/tests/run_all.sh
+cd ~/yotwo && tools/tests/run_all.sh
 ```
 
 Expected: `ALL PASSED` (ui, small units, favourites scan, setup page, web — all pre-strip tests).
+
+- [ ] **Step 5: Prove the artifact path to the Windows flasher**
+
+```bash
+mkdir -p /mnt/c/Users/schra/Developer/yotwo/build
+cp build/yotwo.bin /mnt/c/Users/schra/Developer/yotwo/build/
+ls -la /mnt/c/Users/schra/Developer/yotwo/build/yotwo.bin
+```
+
+(The Windows checkout's `build/` is the staging point every flashing task copies to. It is gitignored — nothing to commit.)
 
 ---
 
@@ -210,10 +208,10 @@ grep -rn "dsps_fft2r_init_fc32\|dsps_fft2r_fc32_ae32\|dsps_bit_rev_fc32" \
   tools/bench_fft/managed_components/espressif__esp-dsp/include/ | head
 ```
 
-- [ ] **Step 3: Build**
+- [ ] **Step 3: Build (in WSL)**
 
 ```bash
-cd /c/Users/schra/Developer/yotwo
+cd ~/yotwo
 tools/idf.sh -C ../tools/bench_fft build 2>&1 | tail -3
 ```
 
@@ -221,17 +219,21 @@ Expected: `Project build complete.` (first run fetches esp-dsp via the component
 
 - [ ] **Step 4: Flash and capture results**
 
-Put the player in bootloader mode (hold EN to GND, tap RST, release RST, release EN), then:
+Copy the artifact to the Windows checkout, then put the player in bootloader mode (hold EN to GND, tap RST, release RST, release EN) and flash from **Git Bash on Windows**:
 
 ```bash
+# in WSL:
+mkdir -p /mnt/c/Users/schra/Developer/yotwo/tools/bench_fft/build
+cp tools/bench_fft/build/bench_fft.bin /mnt/c/Users/schra/Developer/yotwo/tools/bench_fft/build/
+# in Git Bash:
 esptool --chip esp32 --port COM11 --baud 115200 --before no-reset --after no-reset \
-    write-flash 0x10000 tools/bench_fft/build/bench_fft.bin
+    write-flash 0x10000 C:\\Users\\schra\\Developer\\yotwo\\tools\\bench_fft\\build\\bench_fft.bin
 ```
 
-Tap RST to run, then capture ~15 s of log:
+Tap RST to run, then capture ~15 s of log (Git Bash):
 
 ```bash
-tools/idf.sh monitor -p COM11 --no-reset | tee /tmp/bench.log   # Ctrl-] to exit
+python -m serial.tools.miniterm COM11 115200 | tee /tmp/bench.log   # Ctrl-] to exit
 ```
 
 Expected: one `n=... ae32 ... us, ansi ... us` line and four `K=... D=...` lines per size, then `bench done`.
@@ -620,13 +622,16 @@ cc -w -o "$OUT" "$OUT.c"
 - [ ] **Step 9: Build, test, flash, verify**
 
 ```bash
+# in WSL:
 tools/idf.sh build 2>&1 | tail -3        # expect Project build complete.
-PATH="$HOME/bin:$PATH" tools/tests/run_all.sh   # expect ALL PASSED
+tools/tests/run_all.sh                   # expect ALL PASSED
+cp build/yotwo.bin /mnt/c/Users/schra/Developer/yotwo/build/
+# in Git Bash on Windows, player in bootloader mode first:
 esptool --chip esp32 --port COM11 --baud 115200 --before no-reset --after no-reset \
-    write-flash 0x10000 build/yotwo.bin       # player in bootloader mode first
+    write-flash 0x10000 C:\\Users\\schra\\Developer\\yotwo\\build\\yotwo.bin
 ```
 
-Tap RST, then `tools/idf.sh monitor -p COM11 --no-reset`. Expected: `main: PSRAM ...`, `ui: ui up`; the matrix shows `X16 / N4096`; turning/pressing the knobs logs `left turn +1` etc. from `input.c` (its ESP_LOGI of every event stays: the controls are still being proven).
+Tap RST, then capture (Git Bash): `python -m serial.tools.miniterm COM11 115200`. Expected: `main: PSRAM ...`, `ui: ui up`; the matrix shows `X16 / N4096`; turning/pressing the knobs logs `left turn +1` etc. from `input.c` (its ESP_LOGI of every event stays: the controls are still being proven).
 
 - [ ] **Step 10: Commit**
 
@@ -1818,13 +1823,15 @@ void audio_pipeline_start(void)
 - [ ] **Step 5: Build, flash, listen**
 
 ```bash
+# in WSL:
 tools/idf.sh build 2>&1 | tail -3
-# with the player in bootloader mode:
+cp build/yotwo.bin /mnt/c/Users/schra/Developer/yotwo/build/
+# in Git Bash on Windows, player in bootloader mode first:
 esptool --chip esp32 --port COM11 --baud 115200 --before no-reset --after no-reset \
-    write-flash 0x10000 build/yotwo.bin
+    write-flash 0x10000 C:\\Users\\schra\\Developer\\yotwo\\build\\yotwo.bin
 ```
 
-Expected in the log after reset: `fft selftest (esp-dsp): peak bin 100, want 100: PASS`; then either `engine: tone` (no card file) — a quiet 220 Hz tone from the speaker — or `engine: passthrough` with a WAV at `/sdcard/dsp/test.wav` playing at normal speed. The 10-second log line shows `out ~4096/8192`, `underruns 0`.
+Tap RST, capture with `python -m serial.tools.miniterm COM11 115200`. Expected in the log: `fft selftest (esp-dsp): peak bin 100, want 100: PASS`; then either `engine: tone` (no card file) — a quiet 220 Hz tone from the speaker — or `engine: passthrough` with a WAV at `/sdcard/dsp/test.wav` playing at normal speed. The 10-second log line shows `out ~4096/8192`, `underruns 0`.
 
 If the selftest prints FAIL: the esp-dsp kernel call convention differs — check `dsps_fft2r_fc32_ae32`'s expected input/output order in the installed component (Task 6's verification duty) and fix `fft_esp.c`; the desktop suite is unaffected.
 
@@ -2879,15 +2886,18 @@ and the periodic log line gains the budget figure:
 - [ ] **Step 4: Build, flash, verify by ear and by log**
 
 ```bash
+# in WSL:
 tools/idf.sh build 2>&1 | tail -3
+cp build/yotwo.bin /mnt/c/Users/schra/Developer/yotwo/build/
+# in Git Bash on Windows, player in bootloader mode first:
 esptool --chip esp32 --port COM11 --baud 115200 --before no-reset --after no-reset \
-    write-flash 0x10000 build/yotwo.bin
+    write-flash 0x10000 C:\\Users\\schra\\Developer\\yotwo\\build\\yotwo.bin
 ```
 
-With a test WAV on the card (`/sdcard/dsp/test.wav`, e.g. 3 minutes of music): the matrix shows `X16 / N4096`; turning the left knob changes `X..` and the stretch audibly; left press freezes into an endless drone; left hold pauses; right knob changes `N....` with a brief gap. Then the soak:
+Tap RST, capture with `python -m serial.tools.miniterm COM11 115200`. With a test WAV on the card (`/sdcard/dsp/test.wav`, e.g. 3 minutes of music): the matrix shows `X16 / N4096`; turning the left knob changes `X..` and the stretch audibly; left press freezes into an endless drone; left hold pauses; right knob changes `N....` with a brief gap. Then the soak (Git Bash):
 
 ```bash
-tools/idf.sh monitor -p COM11 --no-reset | tee /tmp/soak.log
+python -m serial.tools.miniterm COM11 115200 | tee /tmp/soak.log
 # leave for 10 minutes at X20 (stretch 20), then Ctrl-]
 grep -c "underruns [1-9]" /tmp/soak.log      # expect 0 lines with non-zero counts
 grep "worst step" /tmp/soak.log | tail -3
