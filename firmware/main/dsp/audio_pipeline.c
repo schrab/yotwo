@@ -23,11 +23,13 @@ static const char *TAG = "audio";
 // the hot state fully internal the steps run ~2-3 ms, so the cushion is ample.
 // Also frees heap for the engine's ~129 KB internal ask (pre-authorised lever).
 #define OUT_FRAMES 1024            // float stereo; ~23 ms
-#define BLOCK 512                  // frames per i2s_channel_write: one engine hop, and a
-                                   // multiple of the DMA descriptor size (R65 — writing 64-frame
-                                   // slivers took the driver lock 682x/s; periodic DMA-level
-                                   // clicks surfaced as crackle once low-stretch transients
-                                   // stopped masking them)
+#define BLOCK 64                   // frames per i2s_channel_write. R65 tried 512 (one engine
+                                   // hop, descriptor-multiple): the +5.3 KB of static
+                                   // conversion buffers tipped the engine's ~6 KB internal-RAM
+                                   // margin (R42) and ps_new failed into the tone path. The
+                                   // descriptor-size half of that experiment (1023→1024) is
+                                   // kept — it costs nothing — and the small-write cadence
+                                   // stays until internal RAM is freed elsewhere.
 #define HIGH_WATER (OUT_FRAMES / 2)
 
 static ring_t *s_out;              // engine → I2S, float stereo, internal RAM
