@@ -24,7 +24,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-if command -v uvx >/dev/null; then esptool=(uvx --from esptool esptool.py)
+if command -v uvx >/dev/null; then esptool=(uvx --from esptool esptool)
 elif command -v esptool.py >/dev/null; then esptool=(esptool.py)
 elif command -v esptool >/dev/null; then esptool=(esptool)
 else echo "esptool not found: install uv (https://docs.astral.sh/uv/) or 'pip install esptool'" >&2; exit 1
@@ -36,10 +36,12 @@ if [ -z "$port" ]; then
   if [ ${#ports[@]} -ne 1 ]; then echo "found ${#ports[@]} serial ports: pick one with --port" >&2; exit 1; fi
   port="${ports[0]}"
 fi
-common=(--chip esp32 --port "$port" --baud 115200 --before no_reset --after no_reset)
+common=(--chip esp32 --port "$port" --baud 115200 --before no-reset --after no-reset --no-stub)
 
 if [ -z "$out" ]; then
-  mac=$("${esptool[@]}" "${common[@]}" read_mac 2>/dev/null | sed -n 's/^MAC: //p' | head -1 | tr -d ':')
+  if ! mac=$("${esptool[@]}" "${common[@]}" read-mac | sed -n 's/^MAC: //p' | head -1 | tr -d ':'); then
+    mac=""
+  fi
   [ -n "$mac" ] || { echo "no answer from the player: is it in bootloader mode?" >&2; exit 1; }
   out="yotwo-backup-$mac.bin"
 fi
