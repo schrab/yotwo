@@ -13,6 +13,37 @@ is in `README.md` and `docs/`; this file is for agents and maintainers.
 - Installing means opening the player, soldering five wires, and flashing once
   over serial. After that, updates go over Wi-Fi from the player's web page.
 
+## Current work (2026-11-29): DSP module — read before touching firmware
+
+The firmware is being **replaced** with a generative-audio DSP module (the
+audiobook firmware stays in git history). Approved design and a 16-task
+implementation plan are committed; **no plan task has been executed yet**:
+
+- Spec: `docs/superpowers/specs/2026-11-29-dsp-module-design.md`
+- Plan: `docs/superpowers/plans/2026-11-29-dsp-module-phases-0-2.md`
+  (phases 0–2: FFT benchmark gate → stripped skeleton → paulstretch stereo
+  from SD; execute with the superpowers subagent-driven-development skill,
+  one task per implementer subagent, review after each; commit straight to
+  `main` — the owner chose that explicitly)
+- Execution state lives in `.superpowers/sdd/progress.md` (git-ignored
+  scratch; entries look like `Task N: complete (commits <base>..<head>)`).
+  If it is missing, `git log` plus the plan's checkboxes are the truth.
+
+**Environment split** (plan Task 0 sets up the WSL side):
+
+- Builds, host tests, `python3`/numpy, simulator: **WSL Ubuntu clone at
+  `~/yotwo`**, ESP-IDF **v5.5.2** per `docs/building.md`.
+- Git and the hardware side: the **Windows checkout** (`C:\Users\schra\Developer\yotwo`)
+  — flashing and serial capture on **COM11** with manual bootloader mode
+  (the physical EN/RST steps need a human). Build artifacts cross over via
+  `cp build/yotwo.bin /mnt/c/Users/schra/Developer/yotwo/build/`; serial
+  capture is `python -m serial.tools.miniterm COM11 115200` from Git Bash.
+
+When plan Task 3 executes, `firmware/main/abspresso/` is deleted on purpose —
+the "GENERATED, do not edit" invariant below dies with the audiobook
+firmware. Until Task 3 runs, the invariant still applies to the untouched
+tree.
+
 ## Repository layout
 
 ```
