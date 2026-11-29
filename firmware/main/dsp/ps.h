@@ -15,7 +15,11 @@ typedef struct {
 } ps_cfg_t;
 
 typedef struct {
-    void *(*alloc)(size_t bytes);      // big buffers (history, OLA, mags): PSRAM on target
+    // mem.alloc provides the input history only (read once per decim-th hop,
+    // amortised); the engine allocates everything per-hop-hot — mags, tilt,
+    // frame_work, the OLA accumulator — from internal RAM: PSRAM misses on
+    // this chip cost ~10× the hop budget.
+    void *(*alloc)(size_t bytes);
     void (*release)(void *p);          // must be a no-op for NULL
 } ps_alloc_t;
 

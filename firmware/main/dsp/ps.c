@@ -8,7 +8,19 @@
 #include "fft.h"
 #include "mem.h"
 
-#define PS_LUT 2048   // phase look-up entries
+// Allocation-failure diagnostics for ps_new, so a NULL from the target names the
+// exact buffer that ran out. Compiled out on the host: dsp_units.sh builds this
+// file without esp_log.h.
+#ifdef ESP_PLATFORM
+#include "esp_log.h"
+#define PS_LOGE(...) ESP_LOGE("ps", __VA_ARGS__)
+#else
+#define PS_LOGE(...) do { } while (0)
+#endif
+
+// Phase look-up entries. 1024, not more: the phases are random anyway, so
+// 2π/1024 ≈ 0.35° quantisation is inaudible — half the table for free.
+#define PS_LUT 1024
 
 struct ps_t {
     ps_cfg_t cfg;
@@ -16,17 +28,17 @@ struct ps_t {
     float *win;        // n floats, internal (multiplied at every analysis and synthesis)
     float *fftbuf;     // n floats, internal, shared by both channels
     float *lut;        // PS_LUT × 2 (cos, sin), internal
-    float *tilt;       // n/2+1 bins (mem): the spread multiplier, 1.0 at the neutral 0.5
+    float *tilt;       // n/2+1 bins, internal: the spread multiplier, 1.0 at the neutral 0.5
     uint32_t rng[2];   // xorshift state per channel
     struct chan {
         float *hist;   // 2n floats ring (mem): holds the overlapping analysis windows
         int hist_w;    // frames currently held (up to 2n)
         int hist_pos;  // write index (frames)
-        float *ola;    // n floats ring (mem)
+        float *ola;    // n floats ring, internal: the overlap-add accumulator, touched every hop
         int ola_head;  // next sample to emit
-        float *mag_new, *mag_old, *mag_mix;   // mag_new zeroed until the first analysis, mag_old seeded there, mag_mix written before read
+        float *mag_new, *mag_old;   // mag_new zeroed until the first analysis, mag_old seeded there
         bool have_prev;   // mag_old holds a real frame (seeded at the first analysis)
-        float *frame_work;   // n/2+1 bins (mem): tilt+floor scratch for the phase loop
+        float *frame_work;   // n/2+1 bins, internal: tilt+floor scratch for the phase loop
         int d;         // hops left before the next analysis
         float acc;     // input frames owed until the next analysis
     } ch[2];
@@ -55,7 +67,11 @@ ps_t *ps_new(const ps_cfg_t *cfg, const ps_alloc_t *mem)
     ps->win = dsp_malloc_internal((size_t)cfg->n * sizeof(float));
     ps->fftbuf = dsp_malloc_internal((size_t)cfg->n * sizeof(float));
     ps->lut = dsp_malloc_internal((size_t)PS_LUT * 2 * sizeof(float));
-    ps->tilt = ps->mem.alloc((size_t)(cfg->n / 2 + 1) * sizeof(float));
+    ps->tilt = dsp_malloc_internal((size_t)(cfg->n / 2 + 1) * sizeof(float));
+    if (!ps->win) PS_LOGE("win alloc failed (internal)");
+    if (!ps->fftbuf) PS_LOGE("fftbuf alloc failed (internal)");
+    if (!ps->lut) PS_LOGE("lut alloc failed (internal)");
+    if (!ps->tilt) PS_LOGE("tilt alloc failed (internal)");
     if (!ps->win || !ps->fftbuf || !ps->lut || !ps->tilt) { ps_free(ps); return NULL; }
     for (int i = 0; i < cfg->n; i++) {
         ps->win[i] = 0.5f - 0.5f * cosf(2.0f * 3.14159265f * i / cfg->n);
@@ -72,14 +88,23 @@ ps_t *ps_new(const ps_cfg_t *cfg, const ps_alloc_t *mem)
     const size_t bins = cfg->n / 2 + 1;
     for (int c = 0; c < ps->nch; c++) {
         struct chan *ch = &ps->ch[c];
+        // hist is the last PSRAM buffer: the feeder writes it and the engine
+        // reads it once per decim-th hop (amortised), never per-hop-hot. ola is
+        // per-hop-hot — add-loop writes plus emit/zero reads on every hop — so
+        // it lives in internal RAM with the mags, tilt and frame_work: PSRAM
+        // misses on this chip cost ~10× the hop budget (measured: worst step
+        // 4-5× over from PSRAM state, and freeze-vs-not isolated ola).
         ch->hist = ps->mem.alloc((size_t)cfg->n * 2 * sizeof(float));
-        ch->ola = ps->mem.alloc((size_t)cfg->n * sizeof(float));
-        ch->mag_new = ps->mem.alloc(bins * sizeof(float));
-        ch->mag_old = ps->mem.alloc(bins * sizeof(float));
-        ch->mag_mix = ps->mem.alloc(bins * sizeof(float));
-        ch->frame_work = ps->mem.alloc(bins * sizeof(float));
-        if (!ch->hist || !ch->ola || !ch->mag_new || !ch->mag_old || !ch->mag_mix ||
-            !ch->frame_work) {
+        ch->ola = dsp_malloc_internal((size_t)cfg->n * sizeof(float));
+        ch->mag_new = dsp_malloc_internal(bins * sizeof(float));
+        ch->mag_old = dsp_malloc_internal(bins * sizeof(float));
+        ch->frame_work = dsp_malloc_internal(bins * sizeof(float));
+        if (!ch->hist) PS_LOGE("hist alloc failed (psram)");
+        if (!ch->ola) PS_LOGE("ola alloc failed (internal)");
+        if (!ch->mag_new) PS_LOGE("mag_new alloc failed (internal)");
+        if (!ch->mag_old) PS_LOGE("mag_old alloc failed (internal)");
+        if (!ch->frame_work) PS_LOGE("frame_work alloc failed (internal)");
+        if (!ch->hist || !ch->ola || !ch->mag_new || !ch->mag_old || !ch->frame_work) {
             ps_free(ps);
             return NULL;
         }
@@ -100,16 +125,15 @@ void ps_free(ps_t *ps)
     if (!ps) return;
     for (int c = 0; c < 2; c++) {
         ps->mem.release(ps->ch[c].hist);
-        ps->mem.release(ps->ch[c].ola);
-        ps->mem.release(ps->ch[c].mag_new);
-        ps->mem.release(ps->ch[c].mag_old);
-        ps->mem.release(ps->ch[c].mag_mix);
-        ps->mem.release(ps->ch[c].frame_work);
+        dsp_free(ps->ch[c].ola);
+        dsp_free(ps->ch[c].mag_new);
+        dsp_free(ps->ch[c].mag_old);
+        dsp_free(ps->ch[c].frame_work);
     }
     dsp_free(ps->win);
     dsp_free(ps->fftbuf);
     dsp_free(ps->lut);
-    ps->mem.release(ps->tilt);
+    dsp_free(ps->tilt);
     // The FFT tables are the caller's: many engines share one size.
     free(ps);
 }
@@ -214,29 +238,34 @@ int ps_step(ps_t *ps, float *out)
         }
         // Synthesis: magnitudes (blended when decimating), random phases, IFFT,
         // window again, overlap-add, emit the hop.
-        const float *frame;
-        if (ch->mag_old == NULL || ps->frozen || ps->cfg.decim == 1) {
-            frame = ch->mag_new;
-        } else {
+        // Blend, tilt and floor run as two passes over one scratch buffer
+        // (frame_work): the blend is formed per bin on the fly, mag_mix is gone
+        // to keep the engine's internal ask small enough for the fragmented heap.
+        // w = 1 collapses the blend onto mag_new for the frozen and decim-1
+        // paths, which must not read mag_old — it is uninitialised until the
+        // first analysis seeds it.
+        const bool blend = !ps->frozen && ps->cfg.decim > 1;
+        float w = 1.0f;
+        if (blend) {
             // Blend the two most recent frames as the newer one ages toward the next
             // analysis. Phases are random anyway; nobody can hear the interpolation.
-            float w = (float)(ps->cfg.decim - ch->d) / (float)(ps->cfg.decim - 1);
+            w = (float)(ps->cfg.decim - ch->d) / (float)(ps->cfg.decim - 1);
             if (w < 0) w = 0;
             if (w > 1) w = 1;
-            for (int k = 0; k <= n / 2; k++) {
-                ch->mag_mix[k] = ch->mag_old[k] + (ch->mag_new[k] - ch->mag_old[k]) * w;
-            }
-            frame = ch->mag_mix;
         }
-        // Spectral tilt and the tone floor, into scratch (frame may be the read-only mix).
         float mean = 0;
-        for (int k = 0; k <= n / 2; k++) mean += frame[k] * ps->tilt[k];
+        for (int k = 0; k <= n / 2; k++) {
+            const float newest = blend ? ch->mag_old[k] + (ch->mag_new[k] - ch->mag_old[k]) * w
+                                       : ch->mag_new[k];
+            const float m = newest * ps->tilt[k];
+            mean += m;
+            ch->frame_work[k] = m;
+        }
         mean /= (float)(n / 2 + 1);
         const float floor_mag = ps->tone * mean;
         for (int k = 0; k <= n / 2; k++) {
-            float m = frame[k] * ps->tilt[k];
-            if (m < floor_mag) m = floor_mag;
-            ch->frame_work[k] = m;
+            const float m = ch->frame_work[k];
+            ch->frame_work[k] = m < floor_mag ? floor_mag : m;
         }
         for (int k = 0; k <= n / 2; k++) {
             const uint32_t r = rng_next(&ps->rng[c]);

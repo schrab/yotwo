@@ -2732,7 +2732,7 @@ git commit -m "dsp: golden test vs numpy paulstretch reference (band-envelope co
 **Interfaces:**
 - Produces: `void runtime_set_stretch(float s)` (clamped 1..40), `void runtime_set_window(int n)` (posts a rebuild request), `void runtime_toggle_freeze(void)`, `void runtime_set_pause(bool)`, `bool runtime_pause(void)`; audio-task-only appliers `float runtime_take_stretch(void)`, `int runtime_take_window(void)`, `bool runtime_take_freeze(void)`. The audio task is the single applier — lock-free, as in ctag-tbd.
 
-- [ ] **Step 1: Write `runtime.h` / `runtime.c`**
+- [x] **Step 1: Write `runtime.h` / `runtime.c`**
 
 `runtime.h`:
 
@@ -2783,7 +2783,7 @@ int runtime_take_window(void) { return atomic_exchange(&s_window_req, 0); }
 bool runtime_take_freeze(void) { return atomic_exchange(&s_freeze_req, 0) != 0; }
 ```
 
-- [ ] **Step 2: Wire the knobs in `ui.c`** — the switch body's four cases become runtime calls (the getters stay for the status draw):
+- [x] **Step 2: Wire the knobs in `ui.c`** — the switch body's four cases become runtime calls (the getters stay for the status draw):
 
 ```c
         case UI_EV_L_TURN: {
@@ -2807,7 +2807,7 @@ bool runtime_take_freeze(void) { return atomic_exchange(&s_freeze_req, 0) != 0; 
 
 (add `#include "runtime.h"`.)
 
-- [ ] **Step 3: Drive the engine in `audio_pipeline.c`.** First add next to `s_underruns`:
+- [x] **Step 3: Drive the engine in `audio_pipeline.c`.** First add next to `s_underruns`:
 
 ```c
 static volatile int s_cycles_max;  // worst ps_step cost since the last log line
@@ -2895,7 +2895,7 @@ and the periodic log line gains the budget figure:
                      atomic_load(&s_underruns), s_cycles_max);
 ```
 
-- [ ] **Step 4: Build, flash, verify by ear and by log**
+- [x] **Step 4: Build, flash, verify by ear and by log**
 
 ```bash
 # in WSL:
@@ -2917,7 +2917,7 @@ grep "worst step" /tmp/soak.log | tail -3
 
 **Acceptance (spec Phase 2):** 10 minutes at 20× from SD, zero underrun lines, and `worst step` steadily under 50% of the per-hop budget (hop = 512 samples = 11.61 ms = 2.79 M cycles at 240 MHz; 50% = 1.39 M cycles). Record the observed numbers in `tools/bench_fft/RESULTS.md` under a `Soak` heading.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add -A

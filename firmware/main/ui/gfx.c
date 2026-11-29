@@ -98,9 +98,27 @@ void gfx_text_centered(const char *s, int y, gfx_color_t c)
     gfx_text(s, (DISPLAY_W - gfx_text_width(s)) / 2, y, c);
 }
 
+// The owner-mounted matrix sits 90° CW against the framebuffer mapping
+// (2026-11-30), so the flush path pre-rotates the picture 90° CCW to compensate.
+// 0 plays it unrotated; flipping the constant reverses the turn if the eye test
+// says the direction is wrong.
+#define GFX_ROTATE_CCW 1
+
 void gfx_flush(void)
 {
+#if GFX_ROTATE_CCW
+    // 90° CCW: new(x, y) = old(15-y, x) — the input's top-right lands at the
+    // output's top-left. One static copy, composed per flush.
+    static display_px_t rot[DISPLAY_H][DISPLAY_W];
+    for (int y = 0; y < DISPLAY_H; y++) {
+        for (int x = 0; x < DISPLAY_W; x++) {
+            rot[y][x] = s_frame[x][DISPLAY_H - 1 - y];
+        }
+    }
+    display_push(rot);
+#else
     display_push(s_frame);
+#endif
 }
 
 const display_px_t *gfx_frame(void)

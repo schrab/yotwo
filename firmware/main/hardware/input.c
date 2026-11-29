@@ -25,7 +25,8 @@ static const char *TAG = "input";
 
 typedef struct {
     int pin;            // IOX input, low = pressed
-    int down_ms;        // how long it has been held; 0 = up
+    int down_ms;        // how long it has been held (real time); 0 = up
+    TickType_t down_start;   // when this press began, for the real-time hold clock
     bool consumed;      // a hold or both-press was already reported for this press
 } button_t;
 
@@ -114,7 +115,11 @@ static void input_task(void *arg)
         for (int i = 0; i < 2; i++) {
             button_t *b = knobs[i].b;
             if (down[i]) {
-                b->down_ms += POLL_MS;
+                // holds time out in real seconds, not poll counts — polls stretch
+                // under core-0 load, and counting polls fired phantom holds in far
+                // fewer real seconds (owner-observed)
+                if (b->down_ms == 0) b->down_start = xTaskGetTickCount();
+                b->down_ms = (xTaskGetTickCount() - b->down_start) * portTICK_PERIOD_MS;
                 if (!b->consumed && b->down_ms >= knobs[i].hold_ms) {
                     b->consumed = true;
                     post(knobs[i].hold, 0);
@@ -128,7 +133,9 @@ static void input_task(void *arg)
         }
 
         if (!iox_bit(in, power.pin)) {
-            power.down_ms += POLL_MS;
+            // the same real-time hold clock as the knobs
+            if (power.down_ms == 0) power.down_start = xTaskGetTickCount();
+            power.down_ms = (xTaskGetTickCount() - power.down_start) * portTICK_PERIOD_MS;
             if (!power.consumed && power.down_ms >= POWER_HOLD_MS) {
                 power.consumed = true;
                 post(UI_EV_POWER_HOLD, 0);
@@ -182,7 +189,10 @@ esp_err_t input_init(QueueHandle_t *events)
     ESP_RETURN_ON_FALSE(s_events, ESP_ERR_NO_MEM, TAG, "queue");
     ESP_RETURN_ON_ERROR(encoder_init(PIN_ENC1_A, PIN_ENC1_B, &s_enc[0]), TAG, "encoder 1");
     ESP_RETURN_ON_ERROR(encoder_init(PIN_ENC2_A, PIN_ENC2_B, &s_enc[1]), TAG, "encoder 2");
-    xTaskCreatePinnedToCore(input_task, "input", 3072, NULL, 4, NULL, 1);
+    // Core 0, not 1: the audio task hogs core 1 between I2S writes (it only
+    // yields when the DMA back-pressures), so the encoders polled from core 1
+    // got zero slices; core 0 idles.
+    xTaskCreatePinnedToCore(input_task, "input", 3072, NULL, 4, NULL, 0);
     *events = s_events;
     return ESP_OK;
 }

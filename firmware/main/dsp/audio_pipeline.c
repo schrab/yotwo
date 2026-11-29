@@ -6,22 +6,30 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
+#include "esp_cpu.h"
+#include "esp_heap_caps.h"
 #include "board.h"
 #include "fft.h"
 #include "file_task.h"
 #include "mem.h"
+#include "ps.h"
 #include "ring.h"
+#include "runtime.h"
 
 static const char *TAG = "audio";
 
 #define FS 44100
-#define OUT_FRAMES 8192            // float stereo; ~186 ms — matches the I2S DMA cushion
+// 1024 frames = 23 ms of jitter cushion on top of the 185 ms DMA buffer; with
+// the hot state fully internal the steps run ~2-3 ms, so the cushion is ample.
+// Also frees heap for the engine's ~129 KB internal ask (pre-authorised lever).
+#define OUT_FRAMES 1024            // float stereo; ~23 ms
 #define BLOCK 64                   // frames per i2s_channel_write
 #define HIGH_WATER (OUT_FRAMES / 2)
 
 static ring_t *s_out;              // engine → I2S, float stereo, internal RAM
 static ring_t *s_in;               // file → engine, int16 stereo, PSRAM
 static atomic_int s_underruns;
+static volatile int s_cycles_max;  // worst ps_step cost since the last log line
 
 // Tone fallback: a soft 220 Hz sine pair, slightly detuned, so a card-less player
 // still proves the whole output chain by ear.
@@ -63,8 +71,21 @@ static void pipeline_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(10));
         }
     }
-    const bool tone = s_in == NULL;
-    ESP_LOGI(TAG, "engine: %s", tone ? "tone" : "passthrough");
+    static const ps_alloc_t mem = { .alloc = dsp_malloc_psram, .release = dsp_free };
+    int cur_n = 4096;   // the selftest left these tables live
+    ps_t *ps = NULL;
+    if (s_in) {
+        const ps_cfg_t cfg = { .n = cur_n, .k = 8, .decim = 4, .channels = 2, .sample_rate = FS };
+        ESP_LOGI(TAG, "internal free %u, psram free %u, largest internal %u",
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        ps = ps_new(&cfg, &mem);
+        if (!ps) ESP_LOGE(TAG, "paulstretch did not start (memory?)");
+    }
+    bool tone = ps == NULL;
+    float stretch = runtime_take_stretch();
+    ESP_LOGI(TAG, "engine: %s", tone ? "tone" : "paulstretch n4096 k8 d4");
 
     TickType_t last_log = xTaskGetTickCount();
     for (;;) {
@@ -72,29 +93,97 @@ static void pipeline_task(void *arg)
         while (ring_space(s_out) > OUT_FRAMES - HIGH_WATER) {
             if (tone) {
                 tone_render(block, BLOCK);
+                ring_write(s_out, block, BLOCK);
+            } else if (runtime_pause()) {
+                memset(block, 0, sizeof(block));   // paused: silence, engine intact
+                ring_write(s_out, block, BLOCK);
             } else {
-                static int16_t raw[BLOCK * 2];   // int16 stereo frames from the feeder
-                if (ring_read(s_in, raw, BLOCK) < BLOCK) break;   // feeder behind: ride the ring
-                for (int i = 0; i < BLOCK * 2; i++) block[i] = raw[i] / 32768.0f;
+                // Apply pending requests, then slew the stretch toward its target.
+                const int wn = runtime_take_window();
+                if (wn && wn != cur_n) {
+                    const int old_n = cur_n;
+                    ps_free(ps);
+                    const ps_cfg_t cfg = { .n = wn, .k = 8, .decim = 4, .channels = 2, .sample_rate = FS };
+                    if (fft_init(wn) == 0 && (ps = ps_new(&cfg, &mem)) != NULL) {
+                        cur_n = wn;
+                        ESP_LOGI(TAG, "window -> %d (brief gap while the OLA refills)", wn);
+                    } else {
+                        // ps dangles between the ps_free above and the re-assignment
+                        // below; that is safe only because nothing dereferences it in
+                        // between, and if the rollback also fails, tone=true skips
+                        // every ps dereference from here on.
+                        ESP_LOGE(TAG, "n%d rebuild refused, rolling back to n%d", wn, old_n);
+                        cur_n = old_n;
+                        if (fft_init(cur_n) != 0 ||
+                            (ps = ps_new(&(ps_cfg_t){ .n = cur_n, .k = 8, .decim = 4, .channels = 2, .sample_rate = FS }, &mem)) == NULL) {
+                            ESP_LOGE(TAG, "engine lost; tone until reboot");
+                            tone = true;
+                            break;
+                        }
+                        ESP_LOGI(TAG, "window stays %d", cur_n);
+                    }
+                    ps_set_stretch(ps, stretch);
+                }
+                if (runtime_take_freeze()) ps_set_freeze(ps, !ps_is_frozen(ps));
+                // spread/tone apply only when the knobs moved them (seq-compare):
+                // ps_set_spread recomputes the whole tilt table, never per step
+                bool changed;
+                const float sp = runtime_take_spread(&changed);
+                if (changed) ps_set_spread(ps, sp);
+                const float tn = runtime_take_tone(&changed);
+                if (changed) ps_set_tone(ps, tn);
+                const float target = runtime_take_stretch();
+                stretch += (target - stretch) * 0.02f;   // ~slew over half a second
+                ps_set_stretch(ps, stretch);
+
+                // Feed what the engine asks for, in sub-chunks (ps_feed appends).
+                const int need = ps_input_needed(ps);
+                int fed = 0;
+                while (fed < need) {
+                    static int16_t raw[2048];            // 1024 stereo int16 frames
+                    static float fbuf[2048];
+                    const int want = need - fed < 1024 ? need - fed : 1024;
+                    if (ring_count(s_in) < want) break;  // feeder behind: ride the ring
+                    ring_read(s_in, raw, want);
+                    for (int i = 0; i < want * 2; i++) fbuf[i] = raw[i] / 32768.0f;
+                    ps_feed(ps, fbuf, want);
+                    fed += want;
+                }
+                if (fed < need) break;
+
+                // Sized for the worst hop the pipeline can build: n=8192, k=8,
+                // stereo. A k=2 engine would need 4× this, and the configs
+                // below are the only creators.
+                static float hopbuf[2048];
+                const uint32_t t0 = esp_cpu_get_cycle_count();
+                const int hop = ps_step(ps, hopbuf);
+                const uint32_t dt = esp_cpu_get_cycle_count() - t0;
+                if ((int)dt > s_cycles_max) s_cycles_max = (int)dt;
+                if ((int)dt > 2400000) vTaskDelay(1);   // a step overrunning ~10 ms yields core 1 for a tick — IDLE1 and the watchdog stay honest
+                if (hop) ring_write(s_out, hopbuf, hop); else break;
             }
-            ring_write(s_out, block, BLOCK);
         }
         if (ring_read(s_out, block, BLOCK) < BLOCK) {
             atomic_fetch_add(&s_underruns, 1);
             memset(block, 0, sizeof(block));     // a hole, not a hang
         }
         for (int i = 0; i < BLOCK * 2; i++) {
-            float v = block[i];
-            v = v < -1.0f ? -1.0f : v > 1.0f ? 1.0f : v;
+            float v = block[i] * 0.5f;   // spec gain staging: engines land at ±0.5, not ±1
+            if (v > 0.7f) v = 0.7f * tanhf(v / 0.7f);        // soft knee, spec's soft-clip
+            else if (v < -0.7f) v = -0.7f * tanhf(-v / 0.7f);
             pcm[i] = (int16_t)(v * 32767.0f);
         }
         board_audio_write(pcm, sizeof(pcm));     // blocking: this is the clock
 
         if (xTaskGetTickCount() - last_log >= pdMS_TO_TICKS(10000)) {
             last_log = xTaskGetTickCount();
-            ESP_LOGI(TAG, "out %d/%d, in %d, underruns %d",
+            ESP_LOGI(TAG, "out %d/%d, in %d, underruns %d, worst step %d cycles",
                      ring_count(s_out), OUT_FRAMES, s_in ? ring_count(s_in) : -1,
-                     atomic_load(&s_underruns));
+                     atomic_load(&s_underruns), s_cycles_max);
+            // Reset to a per-interval max: a running max let boot outliers pose
+            // as the steady-state worst step, and the soak gate needs the
+            // interval's max.
+            s_cycles_max = 0;
         }
     }
 }

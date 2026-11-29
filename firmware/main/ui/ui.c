@@ -1,65 +1,171 @@
 #include "ui.h"
 
 #include <stdio.h>
+#include <string.h>
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "board.h"
+#include "battery.h"
 #include "display.h"
+#include "file_task.h"
 #include "gfx.h"
 #include "input.h"
+#include "runtime.h"
 
 static const char *TAG = "ui";
 
-// What the knobs currently say. The engine (Task 14) reads these through runtime.h;
-// until then they are displayed only, so the controls can be proven on hardware.
+// What the knobs currently say. Turn/press requests go to the engine through
+// runtime.h; the right knob's active parameter (R47) drives the status line.
 static int s_stretch_idx = 6;  // index into the stretch table
 static int s_window_idx = 1;   // index into the window table
-static bool s_frozen, s_paused;
+
+// The right knob's active parameter: click cycles, turn adjusts (R47, R56).
+enum { P_STRE, P_WIND, P_SPRD, P_TONE, P_VOLU, P_TRAC, P_N };
+static const char *const P_NAME[P_N] = { "SLOW", "WIND", "SPRD", "TONE", "VOLU", "TRAC" };
+static int s_param = P_STRE;
+static float s_spread = 0.5f;  // engine-neutral, matches ps_new's defaults
+static float s_tone;           // engine default: no magnitude floor
+static int s_volume = 60;      // matches pipeline_task's boot level
+static int s_track = 1;        // 1-based track number, shown and handed to the feeder
+static bool s_battery_view;    // the power press's overlay; any knob event clears it (R58)
 
 static const int STRETCH[] = { 1, 2, 3, 5, 8, 12, 16, 20, 26, 32, 40 };
 #define STRETCH_N (sizeof(STRETCH) / sizeof(STRETCH[0]))
 static const int WINDOW[] = { 2048, 4096, 8192 };
 #define WINDOW_N (sizeof(WINDOW) / sizeof(WINDOW[0]))
 
-int ui_stretch(void) { return STRETCH[s_stretch_idx]; }
-int ui_window(void) { return WINDOW[s_window_idx]; }
-bool ui_frozen(void) { return s_frozen; }
-bool ui_paused(void) { return s_paused; }
+// clockwise must increase; the PCNT counts each unit differently — the two
+// encoders' A/B phases run opposite (R52/R53). One constant per encoder flips it.
+#define L_SIGN (-1)   // left encoder: PCNT counts clockwise negative
+#define R_SIGN (+1)   // right encoder: the opposite phase to the left's
 
+static int s_draws;   // breadcrumb counter; trimmed after the display-path diagnosis
 static void draw(void)
 {
+    const int n = ++s_draws;
+    const bool trace = n <= 6 || (n % 50) == 0;
+    if (trace) ESP_LOGI(TAG, "draw %d enter", n);
     gfx_clear();
-    char line[24];
-    snprintf(line, sizeof(line), "X%d", STRETCH[s_stretch_idx]);
-    gfx_text_centered(line, 3, GFX_WHITE);
-    snprintf(line, sizeof(line), "N%d%s%s", WINDOW[s_window_idx],
-             s_frozen ? " F" : "", s_paused ? " P" : "");
+    char line[24];   // roomy: gcc's format-truncation check sizes "%d/%d" pessimistically
+    if (s_battery_view) {
+        // the power press's battery screen (R58): no timers, it persists until
+        // a knob event or another press
+        battery_status_t bs;
+        battery_get(&bs);
+        gfx_text_centered("BAT", 2, GFX_WHITE);
+        if (bs.present) snprintf(line, sizeof(line), "%d", bs.percent);
+        else snprintf(line, sizeof(line), "--");
+    } else {
+        // Two rows, the original X16/N4096 geometry (R55): no F/P suffixes — they
+        // were the clipping-flicker source; pause/freeze stay visible in the log.
+        gfx_text_centered(P_NAME[s_param], 2, GFX_WHITE);
+        if (s_param == P_STRE) {
+            snprintf(line, sizeof(line), "%d", STRETCH[s_stretch_idx]);
+        } else if (s_param == P_WIND) {
+            snprintf(line, sizeof(line), "%d", WINDOW[s_window_idx]);
+        } else if (s_param == P_VOLU) {
+            snprintf(line, sizeof(line), "%d", s_volume);
+        } else if (s_param == P_TRAC) {
+            const int cnt = file_track_count();
+            if (cnt > 9) snprintf(line, sizeof(line), "9+");   // "1/2" would not fit
+            else snprintf(line, sizeof(line), "%d/%d", s_track, cnt);
+        } else {
+            // spread/tone as ".dd" — leading zero dropped for a stable width;
+            // integer split, so no float printf dependency
+            const float v = s_param == P_SPRD ? s_spread : s_tone;
+            snprintf(line, sizeof(line), "%d.%02d", (int)v, (int)(v * 100.0f + 0.5f) % 100);
+            if (line[0] == '0') memmove(line, line + 1, strlen(line));
+        }
+    }
     gfx_text_centered(line, 9, GFX_ORANGE);
+    if (trace) ESP_LOGI(TAG, "draw %d text", n);
     gfx_flush();
+    if (trace) ESP_LOGI(TAG, "draw %d flushed", n);
 }
 
 static void ui_task(void *arg)
 {
     for (;;) {
         ui_event_t ev;
-        if (xQueueReceive((QueueHandle_t)arg, &ev, portMAX_DELAY) != pdTRUE) continue;
+        if (xQueueReceive((QueueHandle_t)arg, &ev, pdMS_TO_TICKS(5000)) != pdTRUE) {
+            ESP_LOGI(TAG, "ui idle 5s");   // diagnostic: proves this task is alive when the matrix is not
+            continue;
+        }
+        // clockwise must increase; the PCNT counts each unit differently — the two
+        // encoders' A/B phases run opposite (R52/R53). One constant per encoder flips it.
         switch (ev.type) {
         case UI_EV_L_TURN: {
-            int i = s_stretch_idx + ev.delta;
+            s_battery_view = false;   // any knob event returns to the param screen
+            const int d = L_SIGN * ev.delta;
+            int i = s_stretch_idx + d;
             if (i < 0) i = 0;
             if (i >= (int)STRETCH_N) i = STRETCH_N - 1;
             s_stretch_idx = i;
+            runtime_set_stretch((float)STRETCH[s_stretch_idx]);
             break;
         }
         case UI_EV_R_TURN: {
-            int i = (s_window_idx + ev.delta) % (int)WINDOW_N;
-            if (i < 0) i += WINDOW_N;
-            s_window_idx = i;
+            s_battery_view = false;
+            const int d = R_SIGN * ev.delta;
+            switch (s_param) {
+            case P_STRE: {
+                int i = s_stretch_idx + d;
+                if (i < 0) i = 0;
+                if (i >= (int)STRETCH_N) i = STRETCH_N - 1;
+                s_stretch_idx = i;
+                runtime_set_stretch((float)STRETCH[s_stretch_idx]);
+                break;
+            }
+            case P_WIND: {
+                int i = (s_window_idx + d) % (int)WINDOW_N;
+                if (i < 0) i += WINDOW_N;
+                s_window_idx = i;
+                runtime_set_window(WINDOW[s_window_idx]);
+                break;
+            }
+            case P_SPRD:
+                s_spread += 0.05f * d;
+                if (s_spread < 0) s_spread = 0;
+                if (s_spread > 1) s_spread = 1;
+                runtime_set_spread(s_spread);
+                break;
+            case P_TONE:
+                s_tone += 0.05f * d;
+                if (s_tone < 0) s_tone = 0;
+                if (s_tone > 1) s_tone = 1;
+                runtime_set_tone(s_tone);
+                break;
+            case P_VOLU:
+                s_volume += 5 * d;
+                if (s_volume < 0) s_volume = 0;
+                if (s_volume > 100) s_volume = 100;
+                board_audio_set_volume(s_volume);   // rare; the I2C driver serialises
+                break;
+            case P_TRAC: {
+                const int cnt = file_track_count();
+                s_track += d;
+                if (s_track < 1) s_track = cnt;     // cycle 1..count with wrap
+                if (s_track > cnt) s_track = 1;
+                file_track_select(s_track - 1);
+                break;
+            }
+            }
             break;
         }
-        case UI_EV_L_PRESS: s_frozen = !s_frozen; break;
-        case UI_EV_L_HOLD:  s_paused = !s_paused; break;
+        case UI_EV_R_PRESS: {
+            s_battery_view = false;
+            int p = s_param;
+            for (;;) {
+                p = (p + 1) % P_N;
+                if (p != P_TRAC || file_track_count() > 0) break;   // TRAC needs tracks
+            }
+            s_param = p;
+            break;
+        }
+        case UI_EV_L_PRESS: s_battery_view = false; runtime_toggle_freeze(); break;
+        case UI_EV_L_HOLD:  s_battery_view = false; runtime_set_pause(!runtime_pause()); break;
+        case UI_EV_POWER_PRESS: s_battery_view = !s_battery_view; break;   // R58
         case UI_EV_POWER_HOLD:
             ESP_LOGI(TAG, "power off");
             gfx_clear();

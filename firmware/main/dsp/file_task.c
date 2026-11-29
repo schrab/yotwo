@@ -18,31 +18,37 @@ static const char *TAG = "file";
 
 static ring_t *s_ring;
 
+// The track table (R56): every /sdcard/dsp/*.wav found at boot, capped at 16.
+#define TRACK_MAX 16
+static char *s_tracks[TRACK_MAX];
+static int s_track_count;
+static volatile int s_selected;   // the UI writes it, the feed loop reads it
+
 ring_t *file_input_ring(void) { return s_ring; }
 
-static void feed_loop(void *arg)
-{
-    (void)arg;
-    DIR *d = opendir(DIR_PATH);
-    char path[300] = "";
-    if (d) {
-        struct dirent *e;
-        while ((e = readdir(d)) && !path[0]) {
-            char candidate[300];
-            if (snprintf(candidate, sizeof(candidate), DIR_PATH "/%s", e->d_name) >= (int)sizeof(candidate)) continue;
-            const size_t len = strlen(candidate);
-            if (len < 4 || strcasecmp(candidate + len - 4, ".wav") != 0) continue;
-            strcpy(path, candidate);
-        }
-        closedir(d);
-    }
-    if (!path[0]) {
-        ESP_LOGI(TAG, "no wav in %s: the tone engine will play", DIR_PATH);
-        vTaskDelete(NULL);
-        return;
-    }
-    ESP_LOGI(TAG, "feeding %s", path);
+int file_track_count(void) { return s_track_count; }
 
+void file_track_select(int idx)
+{
+    if (s_track_count == 0) return;
+    idx %= s_track_count;               // wrap: the UI cycles
+    if (idx < 0) idx += s_track_count;
+    s_selected = idx;
+}
+
+static char *strdup_psram(const char *s)
+{
+    // track names live as long as the firmware runs; PSRAM is where that belongs
+    const size_t n = strlen(s) + 1;
+    char *p = dsp_malloc_psram(n);
+    if (p) memcpy(p, s, n);
+    return p;
+}
+
+// Opens a track and parses its header. NULL on any failure (the file is closed);
+// on success the caller seeks to wi->data_off + 8.
+static FILE *track_open(const char *path, wav_info_t *wi)
+{
     // Header: one 64 KB read covers fmt plus any LIST junk before data in real files.
     uint8_t *hdr = dsp_malloc_psram(65536);
     FILE *f = fopen(path, "rb");
@@ -50,25 +56,53 @@ static void feed_loop(void *arg)
         ESP_LOGE(TAG, "cannot open %s", path);
         dsp_free(hdr);
         if (f) fclose(f);
-        vTaskDelete(NULL);
-        return;
+        return NULL;
     }
     const size_t got = fread(hdr, 1, 65536, f);
-    wav_info_t wi;
-    const int err = wav_parse(hdr, got, &wi);
+    const int err = wav_parse(hdr, got, wi);
     dsp_free(hdr);
     if (err != WAV_OK) {
         ESP_LOGE(TAG, "%s: not playable (%d)", path, err);
         fclose(f);
+        return NULL;
+    }
+    if (wi->rate != 44100) ESP_LOGW(TAG, "%d Hz: plays at the wrong speed (output clock is fixed at 44100)", wi->rate);
+    // a >2 GB declared data size wraps negative on the 32-bit target
+    if (wi->data_len <= 0) {
+        ESP_LOGE(TAG, "%s: not playable (data length %ld)", path, wi->data_len);
+        fclose(f);
+        return NULL;
+    }
+    return f;
+}
+
+static void feed_loop(void *arg)
+{
+    (void)arg;
+    DIR *d = opendir(DIR_PATH);
+    if (d) {
+        struct dirent *e;
+        while ((e = readdir(d)) && s_track_count < TRACK_MAX) {
+            char candidate[300];
+            if (snprintf(candidate, sizeof(candidate), DIR_PATH "/%s", e->d_name) >= (int)sizeof(candidate)) continue;
+            const size_t len = strlen(candidate);
+            if (len < 4 || strcasecmp(candidate + len - 4, ".wav") != 0) continue;
+            char *name = strdup_psram(candidate);
+            if (name) s_tracks[s_track_count++] = name;
+        }
+        closedir(d);
+    }
+    if (s_track_count == 0) {
+        ESP_LOGI(TAG, "no wav in %s: the tone engine will play", DIR_PATH);
         vTaskDelete(NULL);
         return;
     }
-    ESP_LOGI(TAG, "%d Hz x %d ch, %ld bytes of data", wi.rate, wi.channels, wi.data_len);
-    if (wi.rate != 44100) ESP_LOGW(TAG, "%d Hz: plays at the wrong speed (output clock is fixed at 44100)", wi.rate);
-    // a >2 GB declared data size wraps negative on the 32-bit target
-    if (wi.data_len <= 0) {
-        ESP_LOGE(TAG, "%s: not playable (data length %ld)", path, wi.data_len);
-        fclose(f);
+    int cur = s_selected;
+    ESP_LOGI(TAG, "feeding %s", s_tracks[cur]);
+    wav_info_t wi;
+    FILE *f = track_open(s_tracks[cur], &wi);
+    if (!f) {
+        // the enumeration lists .wav names only, but refuse safely rather than spin
         vTaskDelete(NULL);
         return;
     }
@@ -86,6 +120,20 @@ static void feed_loop(void *arg)
     for (;;) {
         // Loop the file forever: the drone does not end.
         for (;;) {
+            if (s_selected != cur) {   // the UI picked another track (R56): hot-swap
+                const int want = s_selected;
+                FILE *nf = track_open(s_tracks[want], &wi);
+                if (nf) {
+                    fclose(f);
+                    f = nf;
+                    cur = want;
+                    fseek(f, wi.data_off + 8, SEEK_SET);  // R20
+                    ESP_LOGI(TAG, "track -> %s", s_tracks[cur]);
+                } else {
+                    // refuse-and-stay: the ring and the old file keep flowing
+                    ESP_LOGE(TAG, "track %d refused, staying on %s", want, s_tracks[cur]);
+                }
+            }
             // element size 2 for mono so the duplication loop sees each sample once;
             // a 4-byte read would leave half the file's samples unread
             const size_t n = fread(chunk, wi.channels == 1 ? 2 : 4, CHUNK, f);
@@ -97,9 +145,10 @@ static void feed_loop(void *arg)
             }
             int written = 0;
             while (written < (int)n) {
-                const int w = ring_write(s_ring, chunk + written * 2, (int)n - written);
+                const int want = (int)n - written;
+                const int w = ring_write(s_ring, chunk + written * 2, want);
                 written += w;
-                if (w == 0) vTaskDelay(pdMS_TO_TICKS(2));
+                if (w < want) vTaskDelay(pdMS_TO_TICKS(2));   // partial or zero: a hot retry starves core 0 during slow drains
             }
         }
         if (ferror(f)) ESP_LOGW(TAG, "read error, looping anyway");
