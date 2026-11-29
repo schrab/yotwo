@@ -288,3 +288,12 @@
   under test). The small-write cadence hypothesis (682 lock takes/s) waits for internal RAM freed elsewhere —
   candidate levers: win half-storing (R57's viz-plan lever), PS_LUT 1024→512. Owner taps RST to test: paulstretch
   must start (tone gone) and crackle verdict at 1x-8x.
+- R66 (owner ruling 2026-11-30): the definitive 10.5-min X20 soak is WAIVED — "its just losing my time, proceed
+  with plan". Acceptance rests on: R57's PASSED 10.5-min soak (underruns 0/65 lines, owner-confirmed stable) on
+  the R44-lineage build + today's hours of hands-off listening across the R64/R65 builds, every capture showing
+  underruns 0 (16x default, 1x-8x owner testing) and no SD errors. Task 14 CLOSES here.
+- Task 14: complete (commits 4909e45..<HEAD>, review approved across three rounds; R66 soaks the soak away).
+  State shipped: buttons fixed+verified (R64/9c57f1f), crackle reduced (R65 ladder: BLOCK 64->256 verified by
+  ears; 512 blocked by the internal-RAM largest-block constraint, ledgered for follow-up with the win half-storing
+  lever), PS_LUT 512, hopbuf 1024 (+1.8 KB engine margin), descriptors 1024. Deferred minors: R40/R41/R62/R63
+  diagnostics still in input.c/ui.c (marked "trimmed after"), s_unplayable forever, low-stretch smoothness.
