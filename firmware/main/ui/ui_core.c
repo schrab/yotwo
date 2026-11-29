@@ -1495,9 +1495,16 @@ static void draw_screen(void)
         }
         break;
     case M_SETUP: {
+        // Only the first four digits fit a line; memcpy, not strncpy/snprintf: the
+        // truncation is intended and the newer GCC errors on both for it.
         char top[5], bottom[5] = "";
-        strncpy(top, s_text, 4); top[4] = 0;
-        if (strlen(s_text) > 4) { strncpy(bottom, s_text + 4, 4); bottom[4] = 0; }
+        const size_t len = strlen(s_text);
+        size_t n = len < 4 ? len : 4;
+        memcpy(top, s_text, n); top[n] = 0;
+        if (len > 4) {
+            n = len - 4 > 4 ? 4 : len - 4;
+            memcpy(bottom, s_text + 4, n); bottom[n] = 0;
+        }
         if (!bottom[0]) {
             gfx_text_centered(top, 5, GFX_ORANGE);  // the setup page's four-digit code
         } else {

@@ -35,7 +35,7 @@
 **Interfaces:**
 - Produces: a WSL environment that builds the firmware (`tools/idf.sh build`), compiles and runs the host tests (`gcc`, `python3`, numpy), and copies build artifacts to the Windows checkout for flashing. Everything downstream depends on this.
 
-- [ ] **Step 1: Clone the repo in WSL and install the native packages**
+- [x] **Step 1: Clone the repo in WSL and install the native packages**
 
 The user clones the repo into WSL (`git clone https://github.com/schrab/yotwo ~/yotwo`), then:
 
@@ -45,7 +45,14 @@ gcc --version | head -1      # expect Ubuntu's gcc
 python3 -c "import numpy; print(numpy.__version__)"
 ```
 
-- [ ] **Step 2: Install ESP-IDF v5.5.2 inside WSL**
+- [x] **Step 2: Install ESP-IDF v5.5.2 inside WSL**
+
+(Executed with **v5.5.6**, the latest v5.5 patch, per the owner's call while
+watching download sizes: v5.5.6's xtensa toolchain was already in
+`~/.espressif`, v5.5.2's was not. `tools/idf.sh`, `docs/building.md` and
+`AGENTS.md` were updated to match. The v5.5.6 GCC revision also started
+erroring on the old UI's deliberate `strncpy` truncations — fixed with an
+explicit `memcpy`, the toolchain checkout lives at `~/esp/v5.5.6/esp-idf`.)
 
 ```bash
 git clone -b v5.5.2 --recursive https://github.com/espressif/esp-idf.git ~/esp/v5.5.2/esp-idf
@@ -54,7 +61,7 @@ git clone -b v5.5.2 --recursive https://github.com/espressif/esp-idf.git ~/esp/v
 
 (`tools/idf.sh` looks for `$IDF_PATH`, else `~/esp/v5.5.2/esp-idf` — no env vars needed. First run takes a while and downloads the xtensa toolchain.)
 
-- [ ] **Step 3: Baseline build of the untouched firmware**
+- [x] **Step 3: Baseline build of the untouched firmware**
 
 ```bash
 cd ~/yotwo
@@ -63,7 +70,7 @@ tools/idf.sh build 2>&1 | tail -5
 
 Expected: `Project build complete.` (first run sets up IDF's python environment; 10–20 minutes). If it fails for a reason that is clearly the firmware not the toolchain, record the exact error and report BLOCKED — do not try to fix the firmware here.
 
-- [ ] **Step 4: Baseline host tests pass on the untouched repo**
+- [x] **Step 4: Baseline host tests pass on the untouched repo**
 
 ```bash
 cd ~/yotwo && tools/tests/run_all.sh
@@ -71,7 +78,7 @@ cd ~/yotwo && tools/tests/run_all.sh
 
 Expected: `ALL PASSED` (ui, small units, favourites scan, setup page, web — all pre-strip tests).
 
-- [ ] **Step 5: Prove the artifact path to the Windows flasher**
+- [x] **Step 5: Prove the artifact path to the Windows flasher**
 
 ```bash
 mkdir -p /mnt/c/Users/schra/Developer/yotwo/build
