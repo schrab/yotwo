@@ -25,6 +25,7 @@ struct ps_t {
         float *ola;    // n floats ring (mem)
         int ola_head;  // next sample to emit
         float *mag_new, *mag_old, *mag_mix;   // n/2+1 bins each (mem); zeroed until analysed
+        bool have_prev;   // mag_old holds a real frame (seeded at the first analysis)
         float *frame_work;   // n/2+1 bins (mem): tilt+floor scratch for the phase loop
         int d;         // hops left before the next analysis
         float acc;     // input frames owed until the next analysis
@@ -83,10 +84,11 @@ ps_t *ps_new(const ps_cfg_t *cfg, const ps_alloc_t *mem)
             return NULL;
         }
         memset(ch->ola, 0, (size_t)cfg->n * sizeof(float));
-        // The first decim-1 blends read mag_old before the second analysis has
-        // written either buffer; malloc garbage magnitudes become huge samples.
+        // mag_new must read as silence before the first analysis: a frozen cold
+        // start synthesises straight from it and ps_mags hands it to the viz
+        // before any step. mag_old is never read before the first analysis
+        // seeds it (see ps_step), so it needs no zeroing.
         memset(ch->mag_new, 0, bins * sizeof(float));
-        memset(ch->mag_old, 0, bins * sizeof(float));
         ch->d = 0;
         ch->acc = (float)cfg->n;   // the first analysis needs a full window
     }
@@ -199,6 +201,16 @@ int ps_step(ps_t *ps, float *out)
                                        ps->fftbuf[2 * k + 1] * ps->fftbuf[2 * k + 1]);
             }
             ch->d = ps->cfg.decim;
+            if (!ch->have_prev) {
+                // the first analysis has no older frame to crossfade out of:
+                // seed mag_old with the fresh frame so the first decim period
+                // plays at full weight like every later one. Blending from the
+                // zero-filled buffer instead fades the engine in from silence
+                // over one analysis period, which D=1 never does — the D=4 vs
+                // D=1 envelope test reads exactly that as a corr drop.
+                memcpy(ch->mag_old, ch->mag_new, (size_t)(n / 2 + 1) * sizeof(float));
+                ch->have_prev = true;
+            }
         }
         // Synthesis: magnitudes (blended when decimating), random phases, IFFT,
         // window again, overlap-add, emit the hop.

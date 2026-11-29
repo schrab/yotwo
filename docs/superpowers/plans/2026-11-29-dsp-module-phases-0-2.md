@@ -2438,7 +2438,7 @@ git commit -m "dsp: paulstretch spread (spectral tilt) and tone (magnitude floor
 **Files:**
 - Modify: `firmware/main/dsp/ps.c` (freeze behaviour is mostly present from Task 9's accounting; this task verifies `decim > 1` through the real path and fixes what the tests expose)
 
-- [ ] **Step 1: Write the failing tests** (append; add `test_ps_freeze_decim();` to `main()`):
+- [x] **Step 1: Write the failing tests** (append; add `test_ps_freeze_decim();` to `main()`):
 
 ```c
 static void test_ps_freeze_decim(void)
@@ -2513,9 +2513,9 @@ static void test_ps_freeze_decim(void)
 }
 ```
 
-- [ ] **Step 2: Run to verify failure.** Likely failures: the D=4 blend clamping, or the freeze path leaving `d` at 0. Fix the engine, not the thresholds.
+- [x] **Step 2: Run to verify failure.** Likely failures: the D=4 blend clamping, or the freeze path leaving `d` at 0. Fix the engine, not the thresholds.
 
-- [ ] **Step 3: Run to green**, commit:
+- [x] **Step 3: Run to green**, commit:
 
 ```bash
 PATH="$HOME/bin:$PATH" tools/tests/dsp_units.sh
