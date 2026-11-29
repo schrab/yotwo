@@ -1,0 +1,131 @@
+'\\wsl.localhost\Ubuntu\home\ubuntu\yotwo'
+CMD.EXE was started with the above path as the current directory.
+UNC paths are not supported.  Defaulting to Windows directory.
+esptool v5.2.0
+Serial port COM11:
+Note: Pre-connection option "no-reset" was selected. Connection may fail if the chip is not in bootloader or flasher stub mode.
+Connecting....
+Connected to ESP32 on COM11:
+Chip type:          ESP32-D0WD (revision v1.0)
+Features:           Wi-Fi, BT, Dual Core + LP Core, 240MHz, Vref calibration in eFuse, Coding Scheme None
+Crystal frequency:  40MHz
+MAC:                4c:11:ae:68:b3:c8
+
+Uploading stub flasher...
+Running stub flasher...
+Stub flasher running.
+
+Configuring flash size...
+Flash will be erased from 0x00010000 to 0x0006ffff...
+Compressed 390464 bytes to 232591...
+Writing at 0x00010000 [                              ]   0.0% 0/232591 bytes... 
+Writing at 0x0001dd4d [=>                            ]   7.0% 16384/232591 bytes... 
+Writing at 0x00028fad [===>                          ]  14.1% 32768/232591 bytes... 
+Writing at 0x0002e5eb [=====>                        ]  21.1% 49152/232591 bytes... 
+Writing at 0x00033ed2 [=======>                      ]  28.2% 65536/232591 bytes... 
+Writing at 0x0003958f [=========>                    ]  35.2% 81920/232591 bytes... 
+Writing at 0x0003e63a [===========>                  ]  42.3% 98304/232591 bytes... 
+
+Staying in bootloader.
+Traceback (most recent call last):
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\click\core.py", line 1912, in invoke
+    return _process_result(sub_ctx.command.invoke(sub_ctx))
+                           ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\click\core.py", line 1308, in invoke
+    return ctx.invoke(self.callback, **ctx.params)
+           ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\click\core.py", line 877, in invoke
+    return callback(*args, **kwargs)
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\click\decorators.py", line 34, in new_func
+    return f(get_current_context(), *args, **kwargs)
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\esptool\__init__.py", line 738, in write_flash_cli
+    write_flash(ctx.obj["esp"], addr_filename, **kwargs)
+    ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\esptool\cmds.py", line 1172, in write_flash
+    esp.flash_defl_block(block, seq, timeout=timeout)
+    ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\esptool\loader.py", line 139, in inner
+    return func(*args, **kwargs)
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\esptool\loader.py", line 1378, in flash_defl_block
+    self.check_command(
+    ~~~~~~~~~~~~~~~~~~^
+        f"write compressed data to flash after seq {seq}",
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<3 lines>...
+        timeout=timeout,
+        ^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\esptool\loader.py", line 565, in check_command
+    val, data = self.command(op, data, chk, timeout=timeout)
+                ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\esptool\loader.py", line 495, in command
+    p = self.read()
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\esptool\loader.py", line 431, in read
+    return next(self._slip_reader)
+StopIteration
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\esptool\__init__.py", line 1187, in _main
+    main()
+    ~~~~^^
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\esptool\__init__.py", line 1081, in main
+    cli(args=args, esp=esp)
+    ~~~^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\esptool\cli_util.py", line 345, in __call__
+    return super().__call__(*args, **kwargs)
+           ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\rich_click\rich_command.py", line 402, in __call__
+    return super().__call__(*args, **kwargs)
+           ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\click\core.py", line 1524, in __call__
+    return self.main(*args, **kwargs)
+           ~~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\rich_click\rich_command.py", line 216, in main
+    rv = self.invoke(ctx)
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\click\core.py", line 1911, in invoke
+    with sub_ctx:
+         ^^^^^^^
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\click\core.py", line 529, in __exit__
+    exit_result = self._close_with_exception_info(exc_type, exc_value, tb)
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\click\core.py", line 674, in _close_with_exception_info
+    exit_result = self._exit_stack.__exit__(exc_type, exc_value, tb)
+  File "C:\Program Files\Python313\Lib\contextlib.py", line 619, in __exit__
+    raise exc
+  File "C:\Program Files\Python313\Lib\contextlib.py", line 604, in __exit__
+    if cb(*exc_details):
+       ~~^^^^^^^^^^^^^^
+  File "C:\Program Files\Python313\Lib\contextlib.py", line 482, in _exit_wrapper
+    callback(*args, **kwds)
+    ~~~~~~~~^^^^^^^^^^^^^^^
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\esptool\__init__.py", line 571, in teardown
+    reset_chip(esp, ctx.obj["after"])
+    ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\esptool\cmds.py", line 1937, in reset_chip
+    esp.soft_reset(True)  # Exit the stub flasher back to ROM loader
+    ~~~~~~~~~~~~~~^^^^^^
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\esptool\loader.py", line 1797, in soft_reset
+    self.flash_begin(0, 0)
+    ~~~~~~~~~~~~~~~~^^^^^^
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\esptool\loader.py", line 1016, in flash_begin
+    self.check_command(
+    ~~~~~~~~~~~~~~~~~~^
+        "enter flash download mode",
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<2 lines>...
+        timeout=timeout,
+        ^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\esptool\loader.py", line 565, in check_command
+    val, data = self.command(op, data, chk, timeout=timeout)
+                ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\esptool\loader.py", line 495, in command
+    p = self.read()
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\esptool\loader.py", line 431, in read
+    return next(self._slip_reader)
+StopIteration
+
+A fatal error occurred: The chip stopped responding.

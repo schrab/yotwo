@@ -1,0 +1,147 @@
+# Review package: 93b715b..42675ad
+
+## Commits
+42675ad dsp: feeder mono read, off-speed rate warning, anti-hot-spin delay (review round 1)
+
+## Files changed
+ firmware/main/dsp/audio_pipeline.c |  1 -
+ firmware/main/dsp/file_task.c      | 11 ++++++++---
+ firmware/main/main.c               |  4 ++--
+ 3 files changed, 10 insertions(+), 6 deletions(-)
+
+## Diff
+diff --git a/firmware/main/dsp/audio_pipeline.c b/firmware/main/dsp/audio_pipeline.c
+index e1b44bb..9de7bd0 100644
+--- a/firmware/main/dsp/audio_pipeline.c
++++ b/firmware/main/dsp/audio_pipeline.c
+@@ -1,18 +1,17 @@
+ #include "audio_pipeline.h"
+ 
+ #include <math.h>
+ #include <stdatomic.h>
+ #include <string.h>
+ #include "freertos/FreeRTOS.h"
+ #include "freertos/task.h"
+-#include "esp_cpu.h"
+ #include "esp_log.h"
+ #include "board.h"
+ #include "fft.h"
+ #include "file_task.h"
+ #include "mem.h"
+ #include "ring.h"
+ 
+ static const char *TAG = "audio";
+ 
+ #define FS 44100
+diff --git a/firmware/main/dsp/file_task.c b/firmware/main/dsp/file_task.c
+index aec29d6..482aed8 100644
+--- a/firmware/main/dsp/file_task.c
++++ b/firmware/main/dsp/file_task.c
+@@ -6,21 +6,21 @@
+ #include <strings.h>
+ #include "freertos/FreeRTOS.h"
+ #include "freertos/task.h"
+ #include "esp_log.h"
+ #include "mem.h"
+ #include "wav.h"
+ 
+ static const char *TAG = "file";
+ 
+ #define DIR_PATH "/sdcard/dsp"
+-#define RING_FRAMES 262144   // 2^18 stereo int16 frames ≈ 3 s at 44.1 kHz (2 MB of PSRAM)
++#define RING_FRAMES 262144   // 2^18 stereo int16 frames = 1 MiB of PSRAM, ~5.9 s at 44.1 kHz
+ #define CHUNK 1024           // frames per fread: 4 KB
+ 
+ static ring_t *s_ring;
+ 
+ ring_t *file_input_ring(void) { return s_ring; }
+ 
+ static void feed_loop(void *arg)
+ {
+     (void)arg;
+     DIR *d = opendir(DIR_PATH);
+@@ -57,56 +57,61 @@ static void feed_loop(void *arg)
+     wav_info_t wi;
+     const int err = wav_parse(hdr, got, &wi);
+     dsp_free(hdr);
+     if (err != WAV_OK) {
+         ESP_LOGE(TAG, "%s: not playable (%d)", path, err);
+         fclose(f);
+         vTaskDelete(NULL);
+         return;
+     }
+     ESP_LOGI(TAG, "%d Hz x %d ch, %ld bytes of data", wi.rate, wi.channels, wi.data_len);
++    if (wi.rate != 44100) ESP_LOGW(TAG, "%d Hz: plays at the wrong speed (output clock is fixed at 44100)", wi.rate);
+     // a >2 GB declared data size wraps negative on the 32-bit target
+     if (wi.data_len <= 0) {
+         ESP_LOGE(TAG, "%s: not playable (data length %ld)", path, wi.data_len);
+         fclose(f);
+         vTaskDelete(NULL);
+         return;
+     }
+     fseek(f, wi.data_off + 8, SEEK_SET);  // R20: data_off is the chunk header; +8 lands on pcm
+ 
+     s_ring = ring_new(RING_FRAMES, 4, dsp_malloc_psram);
+     if (!s_ring) {
+         ESP_LOGE(TAG, "no ring");
+         fclose(f);
+         vTaskDelete(NULL);
+         return;
+     }
+ 
+     static int16_t chunk[CHUNK * 2];   // stereo int16 frames; file-static, internal
+     for (;;) {
+         // Loop the file forever: the drone does not end.
+-        size_t n;
+-        while ((n = fread(chunk, 4, CHUNK, f)) > 0) {
++        for (;;) {
++            // element size 2 for mono so the duplication loop sees each sample once;
++            // a 4-byte read would leave half the file's samples unread
++            const size_t n = fread(chunk, wi.channels == 1 ? 2 : 4, CHUNK, f);
++            if (n == 0) break;
+             if (wi.channels == 1) {   // mono file: duplicate into stereo frames in place
+                 for (int i = (int)n - 1; i >= 0; i--) {
+                     chunk[2 * i] = chunk[2 * i + 1] = chunk[i];
+                 }
+             }
+             int written = 0;
+             while (written < (int)n) {
+                 const int w = ring_write(s_ring, chunk + written * 2, (int)n - written);
+                 written += w;
+                 if (w == 0) vTaskDelay(pdMS_TO_TICKS(2));
+             }
+         }
+         if (ferror(f)) ESP_LOGW(TAG, "read error, looping anyway");
+         clearerr(f);
+         fseek(f, wi.data_off + 8, SEEK_SET);  // R20
++        vTaskDelay(pdMS_TO_TICKS(100));  // a dying card would otherwise spin here and flood the log
+     }
+ }
+ 
+ void file_task_start(void)
+ {
+     // Internal stack (default): the SD driver keeps its command buffer on the caller's
+     // stack and must not sit in PSRAM (see storage.h's note).
+     xTaskCreatePinnedToCore(feed_loop, "feed", 6144, NULL, 3, NULL, 0);
+ }
+diff --git a/firmware/main/main.c b/firmware/main/main.c
+index 7d4dc71..c0f30bb 100644
+--- a/firmware/main/main.c
++++ b/firmware/main/main.c
+@@ -65,14 +65,14 @@ void app_main(void)
+         ESP_LOGE(TAG, "no controls");
+         events = NULL;
+     }
+     ui_init(events);
+     ESP_ERROR_CHECK(board_audio_init());
+     storage_init();
+     battery_init();
+     power_init();
+     audio_pipeline_start();
+ 
+-    // The audio pipeline (dsp/) starts here from Task 8 on. Until then the player
+-    // boots to the status screen and the knobs are proven by the log.
++    // The audio pipeline (dsp/) started above; app_main idles here while the audio,
++    // feeder and UI tasks run.
+     for (;;) vTaskDelay(pdMS_TO_TICKS(1000));
+ }

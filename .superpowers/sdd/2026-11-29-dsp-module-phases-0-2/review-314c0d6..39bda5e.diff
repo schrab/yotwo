@@ -1,0 +1,258 @@
+# Review package: 314c0d6..39bda5e
+
+## Commits
+39bda5e dsp: paulstretch freeze (endless drone) + analysis decimation, envelope-tested
+
+## Files changed
+ .../plans/2026-11-29-dsp-module-phases-0-2.md      |  6 +-
+ firmware/main/dsp/ps.c                             | 18 ++++-
+ tools/tests/dsp_test_main.c                        | 78 ++++++++++++++++++++++
+ 3 files changed, 96 insertions(+), 6 deletions(-)
+
+## Diff
+diff --git a/docs/superpowers/plans/2026-11-29-dsp-module-phases-0-2.md b/docs/superpowers/plans/2026-11-29-dsp-module-phases-0-2.md
+index 27460b9..056df46 100644
+--- a/docs/superpowers/plans/2026-11-29-dsp-module-phases-0-2.md
++++ b/docs/superpowers/plans/2026-11-29-dsp-module-phases-0-2.md
+@@ -2431,21 +2431,21 @@ git add -A
+ git commit -m "dsp: paulstretch spread (spectral tilt) and tone (magnitude floor) parameters"
+ ```
+ 
+ ---
+ 
+ ### Task 12: Paulstretch core d — freeze and analysis decimation, envelope-tested
+ 
+ **Files:**
+ - Modify: `firmware/main/dsp/ps.c` (freeze behaviour is mostly present from Task 9's accounting; this task verifies `decim > 1` through the real path and fixes what the tests expose)
+ 
+-- [ ] **Step 1: Write the failing tests** (append; add `test_ps_freeze_decim();` to `main()`):
++- [x] **Step 1: Write the failing tests** (append; add `test_ps_freeze_decim();` to `main()`):
+ 
+ ```c
+ static void test_ps_freeze_decim(void)
+ {
+     const ps_cfg_t cfg = { .n = 4096, .k = 8, .decim = 4, .channels = 2, .sample_rate = 44100 };
+     const ps_alloc_t mem = { .alloc = malloc, .release = free };
+     static float in[4096 * 2], out[512 * 2];
+     uint32_t s = 3;
+     for (int i = 0; i < 4096; i++) {
+         s = s * 1664525u + 1013904223u;
+@@ -2506,23 +2506,23 @@ static void test_ps_freeze_decim(void)
+         num += (ea[i] - ma) * (eb[i] - mb);
+         da += (ea[i] - ma) * (ea[i] - ma);
+         db += (eb[i] - mb) * (eb[i] - mb);
+     }
+     const double corr = num / sqrt(da * db);
+     CHECK("D=4 tracks D=1 (envelope corr > 0.98)", corr > 0.98);
+     ps_free(pa); ps_free(pb);
+ }
+ ```
+ 
+-- [ ] **Step 2: Run to verify failure.** Likely failures: the D=4 blend clamping, or the freeze path leaving `d` at 0. Fix the engine, not the thresholds.
++- [x] **Step 2: Run to verify failure.** Likely failures: the D=4 blend clamping, or the freeze path leaving `d` at 0. Fix the engine, not the thresholds.
+ 
+-- [ ] **Step 3: Run to green**, commit:
++- [x] **Step 3: Run to green**, commit:
+ 
+ ```bash
+ PATH="$HOME/bin:$PATH" tools/tests/dsp_units.sh
+ git add -A
+ git commit -m "dsp: paulstretch freeze (endless drone) + analysis decimation, envelope-tested"
+ ```
+ 
+ ---
+ 
+ ### Task 13: Paulstretch core e — golden test against the numpy reference
+diff --git a/firmware/main/dsp/ps.c b/firmware/main/dsp/ps.c
+index a8bd618..6dd60e7 100644
+--- a/firmware/main/dsp/ps.c
++++ b/firmware/main/dsp/ps.c
+@@ -18,20 +18,21 @@ struct ps_t {
+     float *lut;        // PS_LUT × 2 (cos, sin), internal
+     float *tilt;       // n/2+1 bins (mem): the spread multiplier, 1.0 at the neutral 0.5
+     uint32_t rng[2];   // xorshift state per channel
+     struct chan {
+         float *hist;   // 2n floats ring (mem): holds the overlapping analysis windows
+         int hist_w;    // frames currently held (up to 2n)
+         int hist_pos;  // write index (frames)
+         float *ola;    // n floats ring (mem)
+         int ola_head;  // next sample to emit
+         float *mag_new, *mag_old, *mag_mix;   // n/2+1 bins each (mem); zeroed until analysed
++        bool have_prev;   // mag_old holds a real frame (seeded at the first analysis)
+         float *frame_work;   // n/2+1 bins (mem): tilt+floor scratch for the phase loop
+         int d;         // hops left before the next analysis
+         float acc;     // input frames owed until the next analysis
+     } ch[2];
+     int nch;
+     float stretch;
+     float spread;      // 0..1, 0.5 neutral
+     float tone;        // 0..1: magnitude floor as a fraction of the frame mean
+     bool frozen;
+ };
+@@ -76,24 +77,25 @@ ps_t *ps_new(const ps_cfg_t *cfg, const ps_alloc_t *mem)
+         ch->mag_new = ps->mem.alloc(bins * sizeof(float));
+         ch->mag_old = ps->mem.alloc(bins * sizeof(float));
+         ch->mag_mix = ps->mem.alloc(bins * sizeof(float));
+         ch->frame_work = ps->mem.alloc(bins * sizeof(float));
+         if (!ch->hist || !ch->ola || !ch->mag_new || !ch->mag_old || !ch->mag_mix ||
+             !ch->frame_work) {
+             ps_free(ps);
+             return NULL;
+         }
+         memset(ch->ola, 0, (size_t)cfg->n * sizeof(float));
+-        // The first decim-1 blends read mag_old before the second analysis has
+-        // written either buffer; malloc garbage magnitudes become huge samples.
++        // mag_new must read as silence before the first analysis: a frozen cold
++        // start synthesises straight from it and ps_mags hands it to the viz
++        // before any step. mag_old is never read before the first analysis
++        // seeds it (see ps_step), so it needs no zeroing.
+         memset(ch->mag_new, 0, bins * sizeof(float));
+-        memset(ch->mag_old, 0, bins * sizeof(float));
+         ch->d = 0;
+         ch->acc = (float)cfg->n;   // the first analysis needs a full window
+     }
+     return ps;
+ }
+ 
+ void ps_free(ps_t *ps)
+ {
+     if (!ps) return;
+     for (int c = 0; c < 2; c++) {
+@@ -192,20 +194,30 @@ int ps_step(ps_t *ps, float *out)
+             float *dst = ch->mag_old;
+             ch->mag_old = ch->mag_new;
+             ch->mag_new = dst;
+             ch->mag_new[0] = fabsf(ps->fftbuf[0]);       // DC
+             ch->mag_new[n / 2] = fabsf(ps->fftbuf[1]);   // Nyquist
+             for (int k = 1; k < n / 2; k++) {
+                 ch->mag_new[k] = sqrtf(ps->fftbuf[2 * k] * ps->fftbuf[2 * k] +
+                                        ps->fftbuf[2 * k + 1] * ps->fftbuf[2 * k + 1]);
+             }
+             ch->d = ps->cfg.decim;
++            if (!ch->have_prev) {
++                // the first analysis has no older frame to crossfade out of:
++                // seed mag_old with the fresh frame so the first decim period
++                // plays at full weight like every later one. Blending from the
++                // zero-filled buffer instead fades the engine in from silence
++                // over one analysis period, which D=1 never does — the D=4 vs
++                // D=1 envelope test reads exactly that as a corr drop.
++                memcpy(ch->mag_old, ch->mag_new, (size_t)(n / 2 + 1) * sizeof(float));
++                ch->have_prev = true;
++            }
+         }
+         // Synthesis: magnitudes (blended when decimating), random phases, IFFT,
+         // window again, overlap-add, emit the hop.
+         const float *frame;
+         if (ch->mag_old == NULL || ps->frozen || ps->cfg.decim == 1) {
+             frame = ch->mag_new;
+         } else {
+             // Blend the two most recent frames as the newer one ages toward the next
+             // analysis. Phases are random anyway; nobody can hear the interpolation.
+             float w = (float)(ps->cfg.decim - ch->d) / (float)(ps->cfg.decim - 1);
+diff --git a/tools/tests/dsp_test_main.c b/tools/tests/dsp_test_main.c
+index 1328fc5..a0ef5a0 100644
+--- a/tools/tests/dsp_test_main.c
++++ b/tools/tests/dsp_test_main.c
+@@ -426,24 +426,102 @@ static void test_ps_params(void)
+             for (int j = 0; j < hop * 2; j++) p += (double)out[j] * out[j];
+             produced += hop;
+         }
+         if (variant == 0) with_tone = p / produced; else without = p / produced;
+         ps_free(ps);
+     }
+     printf("ps params: tone broadband power = %g (tone 0) vs %g (tone 0.5)\n", without, with_tone);
+     CHECK("tone 0.5 lifts the output above tone 0 on real material", with_tone > without);
+ }
+ 
++// Task 12: freeze must starve the feeder but keep the drone alive (synthesis
++// runs, phases re-randomise, accrual pauses, unfreeze resumes), and analysis
++// decimation (D=4) must track the every-hop analysis (D=1) in output-energy
++// envelope when both engines are fed the same blocks in lockstep — the
++// thresholds are the definition of correct; fix the engine, never them.
++static void test_ps_freeze_decim(void)
++{
++    const ps_cfg_t cfg = { .n = 4096, .k = 8, .decim = 4, .channels = 2, .sample_rate = 44100 };
++    const ps_alloc_t mem = { .alloc = malloc, .release = free };
++    static float in[4096 * 2], out[512 * 2];
++    uint32_t s = 3;
++    for (int i = 0; i < 4096; i++) {
++        s = s * 1664525u + 1013904223u;
++        const float v = (int32_t)s / 2147483648.0f * 0.3f;
++        in[2 * i] = v; in[2 * i + 1] = v;
++    }
++    ps_t *ps = ps_new(&cfg, &mem);
++    ps_set_stretch(ps, 20);
++    while (ps_input_needed(ps)) ps_feed(ps, in, ps_input_needed(ps));
++    for (int i = 0; i < 8 && !ps_input_needed(ps); i++) ps_step(ps, out);   // warm up
++
++    ps_set_freeze(ps, true);
++    CHECK("frozen engine is not hungry", ps_input_needed(ps) == 0);
++    static float prev[512 * 2];
++    memcpy(prev, out, sizeof(prev));
++    int changing = 0;
++    for (int i = 0; i < 50; i++) {
++        if (ps_step(ps, out) != 512) break;
++        double diff = 0;
++        for (int j = 0; j < 512 * 2; j++) diff += (out[j] - prev[j]) * (out[j] - prev[j]);
++        memcpy(prev, out, sizeof(prev));
++        if (diff > 1e-10) changing++;
++    }
++    CHECK("frozen output keeps evolving (phases re-randomise)", changing >= 45);
++    CHECK("frozen engine never asks for input", ps_input_needed(ps) == 0);
++    ps_set_freeze(ps, false);
++    CHECK("unfreezing resumes feeding", ps_input_needed(ps) > 0);
++    ps_free(ps);
++
++    // Decimation: D=4 tracks D=1 in output energy envelope.
++    ps_cfg_t c1 = cfg; c1.decim = 1;
++    ps_t *pa = ps_new(&c1, &mem), *pb = ps_new(&cfg, &mem);
++    ps_set_stretch(pa, 20); ps_set_stretch(pb, 20);
++    static float oa[512 * 2], ob[512 * 2];
++    double ea[256] = { 0 }, eb[256] = { 0 };
++    int wi = 0;
++    for (int block = 0; block < 400 && wi < 256; block++) {
++        ps_feed(pa, in, 4096);
++        ps_feed(pb, in, 4096);
++        for (;;) {
++            const int need_a = ps_input_needed(pa), need_b = ps_input_needed(pb);
++            if (need_a || need_b) break;
++            const int ha = ps_step(pa, oa), hb = ps_step(pb, ob);
++            if (!ha || !hb) break;
++            double sa = 0, sb = 0;
++            for (int j = 0; j < 512 * 2; j++) { sa += oa[j] * oa[j]; sb += ob[j] * ob[j]; }
++            ea[wi] = sa; eb[wi] = sb;
++            wi++;
++            break;   // one hop per feed-cycle pair keeps both engines in lockstep
++        }
++    }
++    CHECK("both engines produced", wi == 256);
++    double ma = 0, mb = 0;
++    for (int i = 0; i < wi; i++) { ma += ea[i]; mb += eb[i]; }
++    ma /= wi; mb /= wi;
++    double num = 0, da = 0, db = 0;
++    for (int i = 0; i < wi; i++) {
++        num += (ea[i] - ma) * (eb[i] - mb);
++        da += (ea[i] - ma) * (ea[i] - ma);
++        db += (eb[i] - mb) * (eb[i] - mb);
++    }
++    const double corr = num / sqrt(da * db);
++    printf("ps freeze/decim: corr = %f (changing %d/50)\n", corr, changing);
++    CHECK("D=4 tracks D=1 (envelope corr > 0.98)", corr > 0.98);
++    ps_free(pa); ps_free(pb);
++}
++
+ int main(void)
+ {
+     test_ring();
+     test_ring_clips();
+     test_wav();
+     test_fft();
+     if (fft_init(4096) != 0) return 1;  // test_fft leaves the tables deinitialised; the ps suites need them live
+     test_features();
+     test_ps_rate();
+     test_ps_energy();
+     test_ps_params();
++    test_ps_freeze_decim();
+     printf("dsp units: %d passed, %d failed\n", pass, fail);
+     return fail != 0;
+ }

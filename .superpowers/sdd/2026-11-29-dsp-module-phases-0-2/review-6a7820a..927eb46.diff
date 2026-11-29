@@ -1,0 +1,379 @@
+# Review package: 6a7820a..927eb46
+
+## Commits
+927eb46 dsp: review fixes — track-open clobber, rebuild param restore, continuous soft-clip
+8bd53c3 ui: battery overlay with 3 s auto-clear; input diagnostics for the dead button path
+
+## Files changed
+ firmware/main/dsp/audio_pipeline.c | 24 +++++++++++++++++++----
+ firmware/main/dsp/file_task.c      | 40 +++++++++++++++++++++++---------------
+ firmware/main/hardware/input.c     | 19 +++++++++++++++++-
+ firmware/main/ui/gfx.c             |  4 ++--
+ firmware/main/ui/ui.c              | 20 +++++++++++++++++--
+ 5 files changed, 82 insertions(+), 25 deletions(-)
+
+## Diff
+diff --git a/firmware/main/dsp/audio_pipeline.c b/firmware/main/dsp/audio_pipeline.c
+index 1bcf710..24be23a 100644
+--- a/firmware/main/dsp/audio_pipeline.c
++++ b/firmware/main/dsp/audio_pipeline.c
+@@ -99,37 +99,50 @@ static void pipeline_task(void *arg)
+                 ring_write(s_out, block, BLOCK);
+             } else {
+                 // Apply pending requests, then slew the stretch toward its target.
+                 const int wn = runtime_take_window();
+                 if (wn && wn != cur_n) {
+                     const int old_n = cur_n;
+                     ps_free(ps);
+                     const ps_cfg_t cfg = { .n = wn, .k = 8, .decim = 4, .channels = 2, .sample_rate = FS };
+                     if (fft_init(wn) == 0 && (ps = ps_new(&cfg, &mem)) != NULL) {
+                         cur_n = wn;
+-                        ESP_LOGI(TAG, "window -> %d (brief gap while the OLA refills)", wn);
+                     } else {
+                         // ps dangles between the ps_free above and the re-assignment
+                         // below; that is safe only because nothing dereferences it in
+                         // between, and if the rollback also fails, tone=true skips
+                         // every ps dereference from here on.
+                         ESP_LOGE(TAG, "n%d rebuild refused, rolling back to n%d", wn, old_n);
+                         cur_n = old_n;
+                         if (fft_init(cur_n) != 0 ||
+                             (ps = ps_new(&(ps_cfg_t){ .n = cur_n, .k = 8, .decim = 4, .channels = 2, .sample_rate = FS }, &mem)) == NULL) {
+                             ESP_LOGE(TAG, "engine lost; tone until reboot");
+                             tone = true;
+                             break;
+                         }
+-                        ESP_LOGI(TAG, "window stays %d", cur_n);
+                     }
+                     ps_set_stretch(ps, stretch);
++                    // a fresh engine starts at defaults: re-apply the owner's tuned
++                    // spread/tone/frozen unconditionally — the seq-take counters
++                    // already match the latest seq, so a plain take would claim
++                    // "unchanged" and the tuned values would never re-apply (F2)
++                    bool reapplied;
++                    const float sp = runtime_take_spread(&reapplied);
++                    ps_set_spread(ps, sp);
++                    const float tn = runtime_take_tone(&reapplied);
++                    ps_set_tone(ps, tn);
++                    ps_set_freeze(ps, runtime_frozen());
++                    ESP_LOGI(TAG, "window %s %d, spread %d.%02d, tone %d.%02d%s (brief gap while the OLA refills)",
++                             cur_n == wn ? "->" : "stays", cur_n,
++                             (int)sp, (int)(sp * 100.0f + 0.5f) % 100,
++                             (int)tn, (int)(tn * 100.0f + 0.5f) % 100,
++                             ps_is_frozen(ps) ? ", frozen" : "");
+                 }
+                 if (runtime_take_freeze()) ps_set_freeze(ps, !ps_is_frozen(ps));
+                 // spread/tone apply only when the knobs moved them (seq-compare):
+                 // ps_set_spread recomputes the whole tilt table, never per step
+                 bool changed;
+                 const float sp = runtime_take_spread(&changed);
+                 if (changed) ps_set_spread(ps, sp);
+                 const float tn = runtime_take_tone(&changed);
+                 if (changed) ps_set_tone(ps, tn);
+                 const float target = runtime_take_stretch();
+@@ -162,22 +175,25 @@ static void pipeline_task(void *arg)
+                 if ((int)dt > 2400000) vTaskDelay(1);   // a step overrunning ~10 ms yields core 1 for a tick — IDLE1 and the watchdog stay honest
+                 if (hop) ring_write(s_out, hopbuf, hop); else break;
+             }
+         }
+         if (ring_read(s_out, block, BLOCK) < BLOCK) {
+             atomic_fetch_add(&s_underruns, 1);
+             memset(block, 0, sizeof(block));     // a hole, not a hang
+         }
+         for (int i = 0; i < BLOCK * 2; i++) {
+             float v = block[i] * 0.5f;   // spec gain staging: engines land at ±0.5, not ±1
+-            if (v > 0.7f) v = 0.7f * tanhf(v / 0.7f);        // soft knee, spec's soft-clip
+-            else if (v < -0.7f) v = -0.7f * tanhf(-v / 0.7f);
++            // soft clip applied unconditionally (F3, amending R38's branched knee):
++            // the branch jumped ~24% at ±0.7 (0.7 in, 0.7·tanh(1) ≈ 0.53 out);
++            // tanh everywhere is continuous, near-linear below the knee, asymptotic
++            // to ±0.7
++            v = 0.7f * tanhf(v / 0.7f);
+             pcm[i] = (int16_t)(v * 32767.0f);
+         }
+         board_audio_write(pcm, sizeof(pcm));     // blocking: this is the clock
+ 
+         if (xTaskGetTickCount() - last_log >= pdMS_TO_TICKS(10000)) {
+             last_log = xTaskGetTickCount();
+             ESP_LOGI(TAG, "out %d/%d, in %d, underruns %d, worst step %d cycles",
+                      ring_count(s_out), OUT_FRAMES, s_in ? ring_count(s_in) : -1,
+                      atomic_load(&s_underruns), s_cycles_max);
+             // Reset to a per-interval max: a running max let boot outliers pose
+diff --git a/firmware/main/dsp/file_task.c b/firmware/main/dsp/file_task.c
+index 19e77cc..8dffd47 100644
+--- a/firmware/main/dsp/file_task.c
++++ b/firmware/main/dsp/file_task.c
+@@ -14,20 +14,21 @@ static const char *TAG = "file";
+ 
+ #define DIR_PATH "/sdcard/dsp"
+ #define RING_FRAMES 262144   // 2^18 stereo int16 frames = 1 MiB of PSRAM, ~5.9 s at 44.1 kHz
+ #define CHUNK 1024           // frames per fread: 4 KB
+ 
+ static ring_t *s_ring;
+ 
+ // The track table (R56): every /sdcard/dsp/*.wav found at boot, capped at 16.
+ #define TRACK_MAX 16
+ static char *s_tracks[TRACK_MAX];
++static bool s_unplayable[TRACK_MAX];   // tracks whose open refused: never retried
+ static int s_track_count;
+ static volatile int s_selected;   // the UI writes it, the feed loop reads it
+ 
+ ring_t *file_input_ring(void) { return s_ring; }
+ 
+ int file_track_count(void) { return s_track_count; }
+ 
+ void file_track_select(int idx)
+ {
+     if (s_track_count == 0) return;
+@@ -39,47 +40,51 @@ void file_track_select(int idx)
+ static char *strdup_psram(const char *s)
+ {
+     // track names live as long as the firmware runs; PSRAM is where that belongs
+     const size_t n = strlen(s) + 1;
+     char *p = dsp_malloc_psram(n);
+     if (p) memcpy(p, s, n);
+     return p;
+ }
+ 
+ // Opens a track and parses its header. NULL on any failure (the file is closed);
+-// on success the caller seeks to wi->data_off + 8.
+-static FILE *track_open(const char *path, wav_info_t *wi)
++// on success the caller seeks to out->data_off + 8.
++static FILE *track_open(const char *path, wav_info_t *out)
+ {
++    // parse into a local: wav_parse memsets *out, and a refusal must not
++    // clobber the caller's live info (F1) — the zero propagation stops here
++    wav_info_t tmp;
+     // Header: one 64 KB read covers fmt plus any LIST junk before data in real files.
+     uint8_t *hdr = dsp_malloc_psram(65536);
+     FILE *f = fopen(path, "rb");
+     if (!hdr || !f) {
+         ESP_LOGE(TAG, "cannot open %s", path);
+         dsp_free(hdr);
+         if (f) fclose(f);
+         return NULL;
+     }
+     const size_t got = fread(hdr, 1, 65536, f);
+-    const int err = wav_parse(hdr, got, wi);
++    const int err = wav_parse(hdr, got, &tmp);
+     dsp_free(hdr);
+     if (err != WAV_OK) {
+         ESP_LOGE(TAG, "%s: not playable (%d)", path, err);
+         fclose(f);
+         return NULL;
+     }
+-    if (wi->rate != 44100) ESP_LOGW(TAG, "%d Hz: plays at the wrong speed (output clock is fixed at 44100)", wi->rate);
++    if (tmp.rate != 44100) ESP_LOGW(TAG, "%d Hz: plays at the wrong speed (output clock is fixed at 44100)", tmp.rate);
+     // a >2 GB declared data size wraps negative on the 32-bit target
+-    if (wi->data_len <= 0) {
+-        ESP_LOGE(TAG, "%s: not playable (data length %ld)", path, wi->data_len);
++    if (tmp.data_len <= 0) {
++        ESP_LOGE(TAG, "%s: not playable (data length %ld)", path, tmp.data_len);
+         fclose(f);
+         return NULL;
+     }
++    *out = tmp;
+     return f;
+ }
+ 
+ static void feed_loop(void *arg)
+ {
+     (void)arg;
+     DIR *d = opendir(DIR_PATH);
+     if (d) {
+         struct dirent *e;
+         while ((e = readdir(d)) && s_track_count < TRACK_MAX) {
+@@ -115,30 +120,33 @@ static void feed_loop(void *arg)
+         vTaskDelete(NULL);
+         return;
+     }
+ 
+     static int16_t chunk[CHUNK * 2];   // stereo int16 frames; file-static, internal
+     for (;;) {
+         // Loop the file forever: the drone does not end.
+         for (;;) {
+             if (s_selected != cur) {   // the UI picked another track (R56): hot-swap
+                 const int want = s_selected;
+-                FILE *nf = track_open(s_tracks[want], &wi);
+-                if (nf) {
+-                    fclose(f);
+-                    f = nf;
+-                    cur = want;
+-                    fseek(f, wi.data_off + 8, SEEK_SET);  // R20
+-                    ESP_LOGI(TAG, "track -> %s", s_tracks[cur]);
+-                } else {
+-                    // refuse-and-stay: the ring and the old file keep flowing
+-                    ESP_LOGE(TAG, "track %d refused, staying on %s", want, s_tracks[cur]);
++                if (!s_unplayable[want]) {   // refuse once: a retry every chunk storms the log and the SD
++                    FILE *nf = track_open(s_tracks[want], &wi);
++                    if (nf) {
++                        fclose(f);
++                        f = nf;
++                        cur = want;
++                        fseek(f, wi.data_off + 8, SEEK_SET);  // R20
++                        ESP_LOGI(TAG, "track -> %s", s_tracks[cur]);
++                    } else {
++                        // refuse-and-stay: the ring and the old file keep flowing
++                        s_unplayable[want] = true;
++                        ESP_LOGE(TAG, "track %d refused, staying on %s", want, s_tracks[cur]);
++                    }
+                 }
+             }
+             // element size 2 for mono so the duplication loop sees each sample once;
+             // a 4-byte read would leave half the file's samples unread
+             const size_t n = fread(chunk, wi.channels == 1 ? 2 : 4, CHUNK, f);
+             if (n == 0) break;
+             if (wi.channels == 1) {   // mono file: duplicate into stereo frames in place
+                 for (int i = (int)n - 1; i >= 0; i--) {
+                     chunk[2 * i] = chunk[2 * i + 1] = chunk[i];
+                 }
+diff --git a/firmware/main/hardware/input.c b/firmware/main/hardware/input.c
+index 4ef85ee..374c49c 100644
+--- a/firmware/main/hardware/input.c
++++ b/firmware/main/hardware/input.c
+@@ -86,31 +86,48 @@ bool input_knobs_held(void)
+     return iox_read(&in) == ESP_OK && !iox_bit(in, IOX_ENC1_PUSH) && !iox_bit(in, IOX_ENC2_PUSH);
+ }
+ 
+ static void input_task(void *arg)
+ {
+     button_t left = { .pin = LEFT_IS_ENC1 ? IOX_ENC1_PUSH : IOX_ENC2_PUSH };
+     button_t right = { .pin = LEFT_IS_ENC1 ? IOX_ENC2_PUSH : IOX_ENC1_PUSH };
+     button_t power = { .pin = IOX_POWER_BUTTON, .consumed = true };  // still held from switching on
+     bool plug_seen = false, plug_known = false;
+     int plug_steady = 0;
++    static TickType_t last_fail_log;   // rate-limits the iox_read failure warning
++    static int s_read_fails;
++    static int polls;                  // counts polls for the raw-register cadence
+     struct { button_t *b; ui_event_type_t press, hold; int hold_ms; } knobs[] = {
+         { &left, UI_EV_L_PRESS, UI_EV_L_HOLD, HOLD_MS },
+         { &right, UI_EV_R_PRESS, UI_EV_R_HOLD, HOLD_MS },
+     };
+     for (;;) {
+         vTaskDelay(pdMS_TO_TICKS(POLL_MS));
+         poll_encoder(LEFT_IS_ENC1 ? 0 : 1, UI_EV_L_TURN);
+         poll_encoder(LEFT_IS_ENC1 ? 1 : 0, UI_EV_R_TURN);
+ 
+         uint16_t in;
+-        if (iox_read(&in) != ESP_OK) continue;
++        const esp_err_t err = iox_read(&in);
++        if (err != ESP_OK) {
++            // diagnostics for the dead button path, trimmed after: the old code
++            // continued silently, leaving us blind when the reads die
++            s_read_fails++;
++            if (xTaskGetTickCount() - last_fail_log >= pdMS_TO_TICKS(5000)) {
++                ESP_LOGW(TAG, "iox_read failed %d times (err=%s)", s_read_fails, esp_err_to_name(err));
++                s_read_fails = 0;
++                last_fail_log = xTaskGetTickCount();
++            }
++            continue;
++        }
++        // diagnostics for the dead button path, trimmed after: the raw register
++        // shows stuck/toggling/absent input lines at a 1 s cadence
++        if (++polls % 50 == 0) ESP_LOGI(TAG, "iox raw %04x", in);
+         const bool l = !iox_bit(in, left.pin), r = !iox_bit(in, right.pin);
+ 
+         // Both knobs down together is its own gesture and cancels their separate ones.
+         if (l && r && !(left.consumed && right.consumed)) {
+             left.consumed = right.consumed = true;
+             post(UI_EV_BOTH, 0);
+         }
+         const bool down[2] = { l, r };
+         for (int i = 0; i < 2; i++) {
+             button_t *b = knobs[i].b;
+diff --git a/firmware/main/ui/gfx.c b/firmware/main/ui/gfx.c
+index d57a809..40107e2 100644
+--- a/firmware/main/ui/gfx.c
++++ b/firmware/main/ui/gfx.c
+@@ -100,22 +100,22 @@ void gfx_text_centered(const char *s, int y, gfx_color_t c)
+ 
+ // The owner-mounted matrix sits 90° CW against the framebuffer mapping
+ // (2026-11-30), so the flush path pre-rotates the picture 90° CCW to compensate.
+ // 0 plays it unrotated; flipping the constant reverses the turn if the eye test
+ // says the direction is wrong.
+ #define GFX_ROTATE_CCW 1
+ 
+ void gfx_flush(void)
+ {
+ #if GFX_ROTATE_CCW
+-    // 90° CCW: new(x, y) = old(15-y, x) — the input's top-right lands at the
+-    // output's top-left. One static copy, composed per flush.
++    // new(col,row) = old(15-row, col): the framebuffer's top-right lands
++    // top-left — 90° CCW on the mounted matrix. One static copy, per flush.
+     static display_px_t rot[DISPLAY_H][DISPLAY_W];
+     for (int y = 0; y < DISPLAY_H; y++) {
+         for (int x = 0; x < DISPLAY_W; x++) {
+             rot[y][x] = s_frame[x][DISPLAY_H - 1 - y];
+         }
+     }
+     display_push(rot);
+ #else
+     display_push(s_frame);
+ #endif
+diff --git a/firmware/main/ui/ui.c b/firmware/main/ui/ui.c
+index be63094..f1f3092 100644
+--- a/firmware/main/ui/ui.c
++++ b/firmware/main/ui/ui.c
+@@ -79,23 +79,36 @@ static void draw(void)
+         }
+     }
+     gfx_text_centered(line, 9, GFX_ORANGE);
+     if (trace) ESP_LOGI(TAG, "draw %d text", n);
+     gfx_flush();
+     if (trace) ESP_LOGI(TAG, "draw %d flushed", n);
+ }
+ 
+ static void ui_task(void *arg)
+ {
++    TickType_t shown_at = 0;   // when the battery view toggled on, for its 3 s timeout
+     for (;;) {
++        // the battery readout is transient (R61): the owner wants it gone after
++        // 3 s, so the queue wait shrinks to the time the view has left
++        TickType_t wait = pdMS_TO_TICKS(5000);
++        if (s_battery_view) {
++            const TickType_t elapsed = xTaskGetTickCount() - shown_at;
++            wait = elapsed < pdMS_TO_TICKS(3000) ? pdMS_TO_TICKS(3000) - elapsed : 1;
++        }
+         ui_event_t ev;
+-        if (xQueueReceive((QueueHandle_t)arg, &ev, pdMS_TO_TICKS(5000)) != pdTRUE) {
++        if (xQueueReceive((QueueHandle_t)arg, &ev, wait) != pdTRUE) {
++            if (s_battery_view) {
++                s_battery_view = false;   // the readout's 3 s are up: back to the params
++                draw();
++                continue;
++            }
+             ESP_LOGI(TAG, "ui idle 5s");   // diagnostic: proves this task is alive when the matrix is not
+             continue;
+         }
+         // clockwise must increase; the PCNT counts each unit differently — the two
+         // encoders' A/B phases run opposite (R52/R53). One constant per encoder flips it.
+         switch (ev.type) {
+         case UI_EV_L_TURN: {
+             s_battery_view = false;   // any knob event returns to the param screen
+             const int d = L_SIGN * ev.delta;
+             int i = s_stretch_idx + d;
+@@ -158,21 +171,24 @@ static void ui_task(void *arg)
+             int p = s_param;
+             for (;;) {
+                 p = (p + 1) % P_N;
+                 if (p != P_TRAC || file_track_count() > 0) break;   // TRAC needs tracks
+             }
+             s_param = p;
+             break;
+         }
+         case UI_EV_L_PRESS: s_battery_view = false; runtime_toggle_freeze(); break;
+         case UI_EV_L_HOLD:  s_battery_view = false; runtime_set_pause(!runtime_pause()); break;
+-        case UI_EV_POWER_PRESS: s_battery_view = !s_battery_view; break;   // R58
++        case UI_EV_POWER_PRESS:
++            s_battery_view = !s_battery_view;   // R58
++            if (s_battery_view) shown_at = xTaskGetTickCount();   // the 3 s clock starts
++            break;
+         case UI_EV_POWER_HOLD:
+             ESP_LOGI(TAG, "power off");
+             gfx_clear();
+             gfx_text_centered("BYE", 5, GFX_WHITE);
+             gfx_flush();
+             vTaskDelay(pdMS_TO_TICKS(1000));
+             gfx_clear();
+             gfx_flush();
+             board_power_off();
+             // On USB power the board stays up: wait for the button, then start afresh.

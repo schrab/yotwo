@@ -1,0 +1,15 @@
+'\\wsl.localhost\Ubuntu\home\ubuntu\yotwo'
+CMD.EXE was started with the above path as the current directory.
+UNC paths are not supported.  Defaulting to Windows directory.
+Traceback (most recent call last):
+  File "C:\Users\schra\serial_capture.py", line 12, in <module>
+    s = serial.Serial("COM11", 115200, timeout=1)
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\serial\serialwin32.py", line 33, in __init__
+    super(Serial, self).__init__(*args, **kwargs)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\serial\serialutil.py", line 244, in __init__
+    self.open()
+    ~~~~~~~~~^^
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\serial\serialwin32.py", line 64, in open
+    raise SerialException("could not open port {!r}: {!r}".format(self.portstr, ctypes.WinError()))
+serial.serialutil.SerialException: could not open port 'COM11': PermissionError(13, 'Access is denied.', None, 5)

@@ -1,0 +1,10 @@
+'\\wsl.localhost\Ubuntu\home\ubuntu\yotwo'
+CMD.EXE was started with the above path as the current directory.
+UNC paths are not supported.  Defaulting to Windows directory.
+Traceback (most recent call last):
+  File "C:\Users\schra\serial_capture.py", line 16, in <module>
+    f.write(s.read(4096))
+            ~~~~~~^^^^^^
+  File "C:\Users\schra\AppData\Roaming\Python\Python313\site-packages\serial\serialwin32.py", line 275, in read
+    raise SerialException("ClearCommError failed ({!r})".format(ctypes.WinError()))
+serial.serialutil.SerialException: ClearCommError failed (PermissionError(13, 'Access is denied.', None, 5))

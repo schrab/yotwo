@@ -1,0 +1,194 @@
+INFO: Using IDF_PATH '/home/ubuntu/esp/v5.5.6/esp-idf' for installation.
+Detecting the Python interpreter
+Checking "python3" ...
+Python 3.12.3
+"python3" has been detected
+Checking Python compatibility
+Installing ESP-IDF tools
+Updating /home/ubuntu/.espressif/idf-env.json
+Selected targets are: esp32
+Current system platform: linux-amd64
+Installing tools: xtensa-esp-elf-gdb, xtensa-esp-elf, esp32ulp-elf, openocd-esp32, esp-rom-elfs
+Skipping xtensa-esp-elf-gdb@17.1_20260402 (already installed)
+Skipping xtensa-esp-elf@esp-14.2.0_20260121 (already installed)
+Skipping esp32ulp-elf@2.38_20240113 (already installed)
+Skipping openocd-esp32@v0.12.0-esp32-20260831 (already installed)
+Skipping esp-rom-elfs@20260528 (already installed)
+Installing Python environment and packages
+Python 3.12.3
+pip 26.1.1 from /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages/pip (python 3.12)
+Downloading https://dl.espressif.com/dl/esp-idf/espidf.constraints.v5.5.txt
+Destination: /home/ubuntu/.espressif/espidf.constraints.v5.5.txt.tmp
+0%33%66%100%Done
+Requirement already satisfied: pip in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (26.1.1)
+Collecting pip
+  Downloading pip-26.3-py3-none-any.whl.metadata (4.6 kB)
+Downloading pip-26.3-py3-none-any.whl (2.0 MB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 2.0/2.0 MB 761.5 kB/s  0:00:03
+Installing collected packages: pip
+  Attempting uninstall: pip
+    Found existing installation: pip 26.1.1
+    Uninstalling pip-26.1.1:
+      Successfully uninstalled pip-26.1.1
+Successfully installed pip-26.3
+Requirement already satisfied: setuptools in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (82.0.1)
+Collecting setuptools
+  Using cached setuptools-84.2.1-py3-none-any.whl.metadata (6.6 kB)
+Using cached setuptools-84.2.1-py3-none-any.whl (876 kB)
+Installing collected packages: setuptools
+  Attempting uninstall: setuptools
+    Found existing installation: setuptools 82.0.1
+    Uninstalling setuptools-82.0.1:
+      Successfully uninstalled setuptools-82.0.1
+Successfully installed setuptools-84.2.1
+Looking in indexes: https://pypi.org/simple, https://dl.espressif.com/pypi
+Ignoring importlib_metadata: markers 'python_version < "3.8"' don't match your environment
+Requirement already satisfied: setuptools in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 7)) (84.2.1)
+Requirement already satisfied: packaging in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 8)) (26.2)
+Collecting packaging (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 8))
+  Using cached packaging-26.3-py3-none-any.whl (129 kB)
+Requirement already satisfied: click in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 11)) (8.1.8)
+Requirement already satisfied: pyserial in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 12)) (3.5)
+Requirement already satisfied: cryptography in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 13)) (44.0.3)
+Requirement already satisfied: pyparsing in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 14)) (3.2.5)
+Requirement already satisfied: pyelftools in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 15)) (0.32)
+Collecting pyelftools (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 15))
+  Using cached pyelftools-0.33-py3-none-any.whl (201 kB)
+Requirement already satisfied: idf-component-manager~=2.2 in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 16)) (2.4.10)
+Collecting idf-component-manager~=2.2 (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 16))
+  Downloading idf_component_manager-2.5.2-py3-none-any.whl (184 kB)
+Requirement already satisfied: esp-coredump in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 17)) (1.16.0)
+Collecting esp-coredump (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 17))
+  Downloading esp_coredump-1.18.1-py3-none-any.whl (51 kB)
+Collecting esptool (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 18))
+  Downloading esptool-4.14.0.tar.gz (492 kB)
+  Installing build dependencies: started
+  Installing build dependencies: finished with status 'done'
+  Getting requirements to build wheel: started
+  Getting requirements to build wheel: finished with status 'done'
+  Preparing metadata (pyproject.toml): started
+  Preparing metadata (pyproject.toml): finished with status 'done'
+Requirement already satisfied: esp-idf-kconfig in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 19)) (2.5.4)
+Requirement already satisfied: esp-idf-monitor in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 20)) (1.9.0)
+Collecting esp-idf-monitor (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 20))
+  Downloading esp_idf_monitor-1.11.0-py3-none-any.whl.metadata (22 kB)
+Requirement already satisfied: esp-idf-nvs-partition-gen in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 21)) (0.1.9)
+Requirement already satisfied: esp-idf-size in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 22)) (1.7.1)
+Collecting esp-idf-size (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 22))
+  Downloading esp_idf_size-1.8.0-py3-none-any.whl.metadata (3.7 kB)
+Requirement already satisfied: esp-idf-diag in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 23)) (0.2.0)
+Requirement already satisfied: esp-idf-panic-decoder in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 24)) (1.5.0)
+Requirement already satisfied: pyclang in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 25)) (0.6.3)
+Collecting pyclang (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 25))
+  Using cached pyclang-0.7.0-py3-none-any.whl (13 kB)
+Requirement already satisfied: construct in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 26)) (2.10.70)
+Requirement already satisfied: rich in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 27)) (15.0.0)
+Requirement already satisfied: psutil in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 28)) (7.2.2)
+Requirement already satisfied: tree_sitter in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 31)) (0.25.2)
+Collecting tree_sitter (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 31))
+  Downloading tree_sitter-0.26.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl.metadata (9.9 kB)
+Requirement already satisfied: tree_sitter_c in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 32)) (0.24.2)
+Requirement already satisfied: freertos_gdb in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from -r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 35)) (1.0.4)
+Requirement already satisfied: colorama in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from idf-component-manager~=2.2->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 16)) (0.4.6)
+Requirement already satisfied: ruamel.yaml in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from idf-component-manager~=2.2->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 16)) (0.19.1)
+Requirement already satisfied: requests in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from idf-component-manager~=2.2->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 16)) (2.33.1)
+Requirement already satisfied: requests-file in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from idf-component-manager~=2.2->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 16)) (3.0.1)
+Requirement already satisfied: requests-toolbelt in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from idf-component-manager~=2.2->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 16)) (1.0.0)
+Requirement already satisfied: tqdm in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from idf-component-manager~=2.2->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 16)) (4.67.3)
+Requirement already satisfied: jsonref in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from idf-component-manager~=2.2->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 16)) (1.1.0)
+Requirement already satisfied: pydantic!=2.12.0 in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from idf-component-manager~=2.2->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 16)) (2.13.4)
+Requirement already satisfied: pydantic-core in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from idf-component-manager~=2.2->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 16)) (2.46.4)
+Requirement already satisfied: pydantic-settings in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from idf-component-manager~=2.2->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 16)) (2.14.1)
+Collecting pathvalidate (from idf-component-manager~=2.2->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 16))
+  Using cached pathvalidate-3.3.1-py3-none-any.whl.metadata (12 kB)
+Requirement already satisfied: truststore in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from idf-component-manager~=2.2->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 16)) (0.10.4)
+Requirement already satisfied: cffi>=1.12 in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from cryptography->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 13)) (2.0.0)
+Requirement already satisfied: pygdbmi>=0.9.0.2 in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from esp-coredump->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 17)) (0.11.0.0)
+Collecting esp-pylib>=1.1.4 (from esp-pylib[cli,ide]>=1.1.4->esp-coredump->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 17))
+  Downloading esp_pylib-1.2.1-py3-none-any.whl (59 kB)
+Collecting rich-click (from esp-coredump->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 17))
+  Using cached rich_click-1.9.9-py3-none-any.whl (71 kB)
+Requirement already satisfied: bitstring!=4.2.0,<5,>=3.1.6 in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from esptool->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 18)) (4.4.0)
+Requirement already satisfied: ecdsa>=0.16.0 in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from esptool->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 18)) (0.19.2)
+Requirement already satisfied: reedsolo<1.8,>=1.5.3 in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from esptool->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 18)) (1.7.0)
+Requirement already satisfied: PyYAML>=5.1 in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from esptool->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 18)) (6.0.3)
+Requirement already satisfied: intelhex in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from esptool->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 18)) (2.3.0)
+Requirement already satisfied: argcomplete>=3 in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from esptool->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 18)) (3.6.3)
+Requirement already satisfied: bitarray<4.0,>=3.0.0 in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from bitstring!=4.2.0,<5,>=3.1.6->esptool->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 18)) (3.8.1)
+Requirement already satisfied: tibs<0.6,>=0.5.6 in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from bitstring!=4.2.0,<5,>=3.1.6->esptool->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 18)) (0.5.7)
+Requirement already satisfied: markdown-it-py>=2.2.0 in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from rich->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 27)) (4.2.0)
+Requirement already satisfied: pygments<3.0.0,>=2.13.0 in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from rich->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 27)) (2.20.0)
+Requirement already satisfied: pycparser in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from cffi>=1.12->cryptography->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 13)) (3.0)
+Requirement already satisfied: six>=1.9.0 in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from ecdsa>=0.16.0->esptool->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 18)) (1.17.0)
+Collecting websockets>=12.0 (from esp-pylib[cli,ide]>=1.1.4->esp-coredump->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 17))
+  Downloading websockets-17.4-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_34_x86_64.manylinux_2_5_x86_64.whl (216 kB)
+Requirement already satisfied: mdurl~=0.1 in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from markdown-it-py>=2.2.0->rich->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 27)) (0.1.2)
+Requirement already satisfied: annotated-types>=0.6.0 in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from pydantic!=2.12.0->idf-component-manager~=2.2->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 16)) (0.7.0)
+Requirement already satisfied: typing-extensions>=4.14.1 in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from pydantic!=2.12.0->idf-component-manager~=2.2->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 16)) (4.15.0)
+Requirement already satisfied: typing-inspection>=0.4.2 in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from pydantic!=2.12.0->idf-component-manager~=2.2->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 16)) (0.4.2)
+Requirement already satisfied: python-dotenv>=0.21.0 in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from pydantic-settings->idf-component-manager~=2.2->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 16)) (1.2.2)
+Requirement already satisfied: charset_normalizer<4,>=2 in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from requests->idf-component-manager~=2.2->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 16)) (3.4.7)
+Requirement already satisfied: idna<4,>=2.5 in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from requests->idf-component-manager~=2.2->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 16)) (3.14)
+Requirement already satisfied: urllib3<3,>=1.26 in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from requests->idf-component-manager~=2.2->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 16)) (1.26.20)
+Requirement already satisfied: certifi>=2023.5.7 in /home/ubuntu/.espressif/python_env/idf5.5_py3.12_env/lib/python3.12/site-packages (from requests->idf-component-manager~=2.2->-r /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt (line 16)) (2026.4.22)
+Downloading esp_idf_monitor-1.11.0-py3-none-any.whl (77 kB)
+Downloading esp_idf_size-1.8.0-py3-none-any.whl (82 kB)
+Downloading tree_sitter-0.26.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl (678 kB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 678.5/678.5 kB 4.7 MB/s  0:00:00
+Using cached pathvalidate-3.3.1-py3-none-any.whl (24 kB)
+Building wheels for collected packages: esptool
+  Building wheel for esptool (pyproject.toml): started
+  Building wheel for esptool (pyproject.toml): finished with status 'done'
+  Created wheel for esptool: filename=esptool-4.14.0-py3-none-any.whl size=635025 sha256=e1edbcd29d07b6873550fc34ee8d5955586db75b71f7f28fed5b3fe0fa197af0
+  Stored in directory: /home/ubuntu/.cache/pip/wheels/ae/ce/1b/85421ad4da2dbc9a9421f18bc086e6d95b15de3ac8de6c1a70
+Successfully built esptool
+Installing collected packages: websockets, tree_sitter, pyelftools, pathvalidate, packaging, rich-click, esptool, esp-pylib, esp-idf-size, idf-component-manager, pyclang, esp-coredump, esp-idf-monitor
+  Attempting uninstall: tree_sitter
+    Found existing installation: tree-sitter 0.25.2
+    Uninstalling tree-sitter-0.25.2:
+      Successfully uninstalled tree-sitter-0.25.2
+  Attempting uninstall: pyelftools
+    Found existing installation: pyelftools 0.32
+    Uninstalling pyelftools-0.32:
+      Successfully uninstalled pyelftools-0.32
+  Attempting uninstall: packaging
+    Found existing installation: packaging 26.2
+    Uninstalling packaging-26.2:
+      Successfully uninstalled packaging-26.2
+  Attempting uninstall: esptool
+    Found existing installation: esptool 4.12.dev2
+    Uninstalling esptool-4.12.dev2:
+      Successfully uninstalled esptool-4.12.dev2
+  Attempting uninstall: esp-idf-size
+    Found existing installation: esp-idf-size 1.7.1
+    Uninstalling esp-idf-size-1.7.1:
+      Successfully uninstalled esp-idf-size-1.7.1
+  Attempting uninstall: idf-component-manager
+    Found existing installation: idf-component-manager 2.4.10
+    Uninstalling idf-component-manager-2.4.10:
+      Successfully uninstalled idf-component-manager-2.4.10
+  Attempting uninstall: pyclang
+    Found existing installation: pyclang 0.6.3
+    Uninstalling pyclang-0.6.3:
+      Successfully uninstalled pyclang-0.6.3
+  Attempting uninstall: esp-coredump
+    Found existing installation: esp-coredump 1.16.0
+    Uninstalling esp-coredump-1.16.0:
+      Successfully uninstalled esp-coredump-1.16.0
+  Attempting uninstall: esp-idf-monitor
+    Found existing installation: esp-idf-monitor 1.9.0
+    Uninstalling esp-idf-monitor-1.9.0:
+      Successfully uninstalled esp-idf-monitor-1.9.0
+
+Successfully installed esp-coredump-1.18.1 esp-idf-monitor-1.11.0 esp-idf-size-1.8.0 esp-pylib-1.2.1 esptool-4.14.0 idf-component-manager-2.5.2 packaging-26.3 pathvalidate-3.3.1 pyclang-0.7.0 pyelftools-0.33 rich-click-1.9.9 tree_sitter-0.26.1 websockets-17.4
+Upgrading pip...
+Upgrading setuptools...
+Installing Python packages
+ Constraint file: /home/ubuntu/.espressif/espidf.constraints.v5.5.txt
+ Requirement files:
+  - /home/ubuntu/esp/v5.5.6/esp-idf/tools/requirements/requirements.core.txt
+All done! You can now run:
+
+  . ./export.sh
+
+install exit: 0

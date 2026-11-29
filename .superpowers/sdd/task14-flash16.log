@@ -1,0 +1,12 @@
+'\\wsl.localhost\Ubuntu\home\ubuntu\yotwo'
+CMD.EXE was started with the above path as the current directory.
+UNC paths are not supported.  Defaulting to Windows directory.
+esptool v5.2.0
+Serial port COM11:
+
+A fatal error occurred: Could not open COM11, the port is busy or doesn't exist.
+(could not open port 'COM11': PermissionError(13, 'Access is denied.', None, 5))
+
+Hint: Check if the port is not used by another task
+
+flash exit: 2
