@@ -510,7 +510,150 @@ static void test_ps_freeze_decim(void)
     ps_free(pa); ps_free(pb);
 }
 
-int main(void)
+// Task 13: golden test against the numpy reference (tools/tests/gen_reference.py
+// wrote the committed testdata): the engine at the reference configuration
+// (decim 1, stretch 8) must track an independent numpy implementation of the same
+// algorithm in band-energy envelope. Phase-randomised engines never match in the
+// time domain, so per-band envelopes of the two outputs are correlated instead —
+// after time smoothing, because the random phases make each window's tonal-band
+// energy an independent phasor-sum draw (two same-algorithm runs with different
+// seeds correlate only ~0.72 raw). The threshold is the definition of correct;
+// fix the engine, never it.
+
+static double pearson(const double *a, const double *b, int n)
+{
+    double ma = 0, mb = 0;
+    for (int i = 0; i < n; i++) { ma += a[i]; mb += b[i]; }
+    ma /= n; mb /= n;
+    double num = 0, da = 0, db = 0;
+    for (int i = 0; i < n; i++) {
+        num += (a[i] - ma) * (b[i] - mb);
+        da += (a[i] - ma) * (a[i] - ma);
+        db += (b[i] - mb) * (b[i] - mb);
+    }
+    return num / sqrt(da * db);
+}
+
+static float *read_f32(const char *path, long *n_frames)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    const long bytes = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    float *buf = malloc(bytes);
+    if (buf && fread(buf, 1, bytes, f) != (size_t)bytes) { free(buf); buf = NULL; }
+    fclose(f);
+    *n_frames = buf ? bytes / 8 : 0;   // interleaved stereo float32: 8 bytes per frame
+    return buf;
+}
+
+static void test_ps_golden(const char *dir)
+{
+    char path[512];
+    long in_frames = 0, ref_frames = 0;
+    snprintf(path, sizeof(path), "%s/in_stereo.f32", dir);
+    float *in = read_f32(path, &in_frames);
+    snprintf(path, sizeof(path), "%s/ref_out.f32", dir);
+    float *ref = read_f32(path, &ref_frames);
+    CHECK("golden testdata present", in && ref && in_frames > 100000 && ref_frames > 10000);
+    if (!in || !ref) { free(in); free(ref); return; }
+
+    // The reference was made at FS = 22050, N = 4096, K = 8, S = 8, decim = 1.
+    const ps_cfg_t cfg = { .n = 4096, .k = 8, .decim = 1, .channels = 2, .sample_rate = 22050 };
+    const ps_alloc_t mem = { .alloc = malloc, .release = free };
+    ps_t *ps = ps_new(&cfg, &mem);
+    CHECK("golden engine allocs", ps != NULL);
+    if (!ps) { free(in); free(ref); return; }
+    ps_set_stretch(ps, 8.0f);
+
+    // Run the whole input through, collecting output.
+    long cap = 1 << 16, produced = 0;
+    float *got = malloc(cap * 2 * sizeof(float));
+    long in_pos = 0;
+    for (int guard = 0; guard < 1000000; guard++) {
+        const int need = ps_input_needed(ps);
+        if (need) {
+            if (in_pos + need > in_frames) break;   // input exhausted
+            ps_feed(ps, in + 2 * in_pos, need);
+            in_pos += need;
+            continue;
+        }
+        static float out[512 * 2];
+        const int hop = ps_step(ps, out);
+        if (!hop) break;
+        if (produced + hop > cap) {
+            cap *= 2;
+            got = realloc(got, cap * 2 * sizeof(float));
+        }
+        memcpy(got + 2 * produced, out, (size_t)hop * 2 * sizeof(float));
+        produced += hop;
+    }
+    CHECK("golden produced comparable lengths", produced > ref_frames / 3);
+
+    // Band-energy envelopes of both sides (16 bands per 4096-frame window, hop 2048),
+    // correlated per band over the shorter of the two. Phase-randomised engines never
+    // match in the time domain; band envelopes do.
+    const int win = 4096, hop_w = 2048;
+    const int wa = (int)(produced / hop_w), wb = (int)(ref_frames / hop_w);
+    const int wcount = (wa < wb ? wa : wb) - 1;
+    double (*ba)[FEAT_BANDS] = malloc(wcount * sizeof(*ba));
+    double (*bb)[FEAT_BANDS] = malloc(wcount * sizeof(*bb));
+    float wbuf[4096];
+    for (int w = 0; w < wcount; w++) {
+        feat_t fa, fb;
+        // engine output: average the two channels into one analysis signal
+        for (int i = 0; i < win; i++) {
+            const long p = 2 * (w * hop_w + i);
+            wbuf[i] = 0.5f * (got[p] + got[p + 1]);
+        }
+        fft_forward(wbuf, win);
+        feat_extract(wbuf, win / 2, 22050.0f / win, &fa);
+        for (int i = 0; i < FEAT_BANDS; i++) ba[w][i] = fa.bands[i];
+        for (int i = 0; i < win; i++) {
+            const long p = 2 * (w * hop_w + i);
+            wbuf[i] = 0.5f * (ref[p] + ref[p + 1]);
+        }
+        fft_forward(wbuf, win);
+        feat_extract(wbuf, win / 2, 22050.0f / win, &fb);
+        for (int i = 0; i < FEAT_BANDS; i++) bb[w][i] = fb.bands[i];
+    }
+    // heap, not the brief's fixed 512-sample stack arrays: wcount scales with the
+    // testdata and is ~656 here, so 512 would overflow
+    double *a = malloc(wcount * sizeof(double)), *c = malloc(wcount * sizeof(double));
+    // centered box smoothing of both envelope series before correlating: the
+    // random phases give each window's tonal-band energy an independent phasor-sum
+    // draw (numpy vs itself, seeds 1234 vs 9999: raw corr ~0.72, below the
+    // threshold), while the shared band-energy trend the algorithm fixes evolves
+    // over seconds (the 0.2 Hz LFO, the sweep). 15 windows ≈ 1.4 s averages the
+    // draws away and leaves the trend; a broken algorithm (wrong hop accounting)
+    // still fails by a mile (measured -0.06).
+    const int taps = 7;   // ± taps around each window
+    double sum = 0;
+    for (int b = 0; b < FEAT_BANDS; b++) {
+        for (int w = 0; w < wcount; w++) {
+            double sa = 0, sb = 0;
+            int cnt = 0;
+            for (int t = -taps; t <= taps; t++) {
+                const int u = w + t;
+                if (u < 0 || u >= wcount) continue;
+                sa += ba[u][b];
+                sb += bb[u][b];
+                cnt++;
+            }
+            a[w] = sa / cnt;
+            c[w] = sb / cnt;
+        }
+        sum += pearson(a, c, wcount);
+    }
+    printf("ps golden: wcount = %d, mean band corr = %f\n", wcount, sum / FEAT_BANDS);
+    CHECK("golden: mean band correlation > 0.85", sum / FEAT_BANDS > 0.85);
+    free(a); free(c);
+    free(ba); free(bb); free(got); free(in); free(ref);
+    ps_free(ps);
+}
+
+int main(int argc, char **argv)
 {
     test_ring();
     test_ring_clips();
@@ -522,6 +665,7 @@ int main(void)
     test_ps_energy();
     test_ps_params();
     test_ps_freeze_decim();
+    test_ps_golden(argc > 1 ? argv[1] : "tools/tests/testdata");
     printf("dsp units: %d passed, %d failed\n", pass, fail);
     return fail != 0;
 }

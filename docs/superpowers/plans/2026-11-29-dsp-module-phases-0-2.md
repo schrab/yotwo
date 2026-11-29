@@ -2535,7 +2535,7 @@ git commit -m "dsp: paulstretch freeze (endless drone) + analysis decimation, en
 **Interfaces:**
 - Consumes: the final `ps.c` (D=1 path). Produces: proof the engine matches an independent implementation of the algorithm, per the spec's testing section.
 
-- [ ] **Step 1: Write `tools/tests/gen_reference.py`** (numpy implements the same algorithm with its own random phases):
+- [x] **Step 1: Write `tools/tests/gen_reference.py`** (numpy implements the same algorithm with its own random phases):
 
 ```python
 #!/usr/bin/env python3
@@ -2581,7 +2581,7 @@ out.tofile(os.path.join(here, "testdata", "ref_out.f32"))
 print(f"wrote in_stereo.f32 ({len(stereo)} frames) and ref_out.f32 ({len(out)} frames)")
 ```
 
-- [ ] **Step 2: Generate the testdata**
+- [x] **Step 2: Generate the testdata**
 
 ```bash
 mkdir -p tools/tests/testdata
@@ -2590,7 +2590,7 @@ PATH="$HOME/bin:$PATH" python tools/tests/gen_reference.py
 
 Expected: `wrote in_stereo.f32 (176400 frames) and ref_out.f32 (...)` in seconds.
 
-- [ ] **Step 3: Write the golden test** (append; add `test_ps_golden(argc > 1 ? argv[1] : "tools/tests/testdata");` to `main()` — adjust `main`'s signature to `int main(int argc, char **argv)`; dsp_units.sh's last line becomes `"$OUT" "$(dirname "$0")/testdata"`):
+- [x] **Step 3: Write the golden test** (append; add `test_ps_golden(argc > 1 ? argv[1] : "tools/tests/testdata");` to `main()` — adjust `main`'s signature to `int main(int argc, char **argv)`; dsp_units.sh's last line becomes `"$OUT" "$(dirname "$0")/testdata"`):
 
 ```c
 #include <math.h>
@@ -2705,7 +2705,7 @@ static void test_ps_golden(const char *dir)
 }
 ```
 
-- [ ] **Step 4: Run to green**
+- [x] **Step 4: Run to green**
 
 ```bash
 PATH="$HOME/bin:$PATH" tools/tests/dsp_units.sh
@@ -2713,7 +2713,7 @@ PATH="$HOME/bin:$PATH" tools/tests/dsp_units.sh
 
 Expected: all suites 0 failed. A correlation failure here means the C engine deviates from the algorithm (window, OLA constant, hop accounting) — fix the engine, not the threshold.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add tools/tests/gen_reference.py tools/tests/testdata tools/tests/dsp_test_main.c tools/tests/dsp_units.sh

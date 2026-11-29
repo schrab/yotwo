@@ -24,7 +24,7 @@ struct ps_t {
         int hist_pos;  // write index (frames)
         float *ola;    // n floats ring (mem)
         int ola_head;  // next sample to emit
-        float *mag_new, *mag_old, *mag_mix;   // n/2+1 bins each (mem); zeroed until analysed
+        float *mag_new, *mag_old, *mag_mix;   // mag_new zeroed until the first analysis, mag_old seeded there, mag_mix written before read
         bool have_prev;   // mag_old holds a real frame (seeded at the first analysis)
         float *frame_work;   // n/2+1 bins (mem): tilt+floor scratch for the phase loop
         int d;         // hops left before the next analysis
