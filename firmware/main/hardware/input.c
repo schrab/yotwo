@@ -25,7 +25,7 @@ static const char *TAG = "input";
 
 typedef struct {
     int pin;            // IOX input, low = pressed
-    int down_ms;        // how long it has been held (real time); 0 = up
+    int down_ms;        // down polls so far (debounce accumulator); 0 = up
     TickType_t down_start;   // when this press began, for the real-time hold clock
     bool consumed;      // a hold or both-press was already reported for this press
 } button_t;
@@ -140,12 +140,16 @@ static void input_task(void *arg)
         for (int i = 0; i < 2; i++) {
             button_t *b = knobs[i].b;
             if (down[i]) {
-                // holds time out in real seconds, not poll counts — polls stretch
-                // under core-0 load, and counting polls fired phantom holds in far
-                // fewer real seconds (owner-observed)
+                // down_ms counts polls and doubles as the "up" sentinel, so it must
+                // move off zero on the first down poll or the down_start latch below
+                // would re-arm every poll and the button would never leave 0 ms; the
+                // hold threshold is checked against real elapsed time instead, because
+                // polls stretch under core-0 load and counting polls fired phantom
+                // holds in far fewer real seconds (owner-observed)
                 if (b->down_ms == 0) b->down_start = xTaskGetTickCount();
-                b->down_ms = (xTaskGetTickCount() - b->down_start) * portTICK_PERIOD_MS;
-                if (!b->consumed && b->down_ms >= knobs[i].hold_ms) {
+                b->down_ms += POLL_MS;
+                const int held = (xTaskGetTickCount() - b->down_start) * portTICK_PERIOD_MS;
+                if (!b->consumed && held >= knobs[i].hold_ms) {
                     b->consumed = true;
                     post(knobs[i].hold, 0);
                 }
@@ -158,10 +162,11 @@ static void input_task(void *arg)
         }
 
         if (!iox_bit(in, power.pin)) {
-            // the same real-time hold clock as the knobs
+            // the same poll-counted accumulator plus real-time hold clock as the knobs
             if (power.down_ms == 0) power.down_start = xTaskGetTickCount();
-            power.down_ms = (xTaskGetTickCount() - power.down_start) * portTICK_PERIOD_MS;
-            if (!power.consumed && power.down_ms >= POWER_HOLD_MS) {
+            power.down_ms += POLL_MS;
+            const int held = (xTaskGetTickCount() - power.down_start) * portTICK_PERIOD_MS;
+            if (!power.consumed && held >= POWER_HOLD_MS) {
                 power.consumed = true;
                 post(UI_EV_POWER_HOLD, 0);
             }
