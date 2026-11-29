@@ -1,6 +1,5 @@
 #include "power.h"
 
-#include "config.h"
 #include "display.h"
 #include "nvs.h"
 
@@ -41,7 +40,8 @@ void power_set_config(const power_config_t *cfg)
 {
     s_cfg = *cfg;
     display_set_brightness(s_cfg.brightness);
-    flash_safe(save, NULL);  // callers may be on PSRAM stacks
+    // flash_safe went away with abspresso and its psram-stack callers were the deleted web/ui code: a future psram-stack caller must not call this directly.
+    save(NULL);
 }
 
 void power_keep_awake(bool on)

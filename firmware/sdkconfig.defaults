@@ -56,10 +56,6 @@ CONFIG_SPI_FLASH_SUPPORT_BOYA_CHIP=y
 # while audio is decoding; the default 5 s idle watchdog fired once (as a warning) in use.
 CONFIG_ESP_TASK_WDT_TIMEOUT_S=15
 
-# Use esp_jpeg's own TJpgDec rather than the older copy in the ESP32's ROM, which rejected
-# about a third of one library's covers as an unsupported JPEG variant (error 8).
-CONFIG_JD_USE_ROM=n
-
 # The default build is -Og. Optimising for speed makes the TLS handshakes' big-number
 # maths (the slowest thing this chip does, and what kept tripping the idle watchdog at
 # start-up) considerably quicker.
@@ -69,6 +65,5 @@ CONFIG_COMPILER_OPTIMIZATION_PERF=y
 # setup page's web server needs several more. The default of 10 ran out during setup.
 CONFIG_LWIP_MAX_SOCKETS=16
 
-# Over-the-air updates: a new image is on trial at its first start, and the bootloader goes
-# back to the previous one unless the app says it is good (see web/ota.c).
-CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+# esp-dsp: largest FFT the paulstretch engine builds tables for (n/2 = 4096 complex).
+CONFIG_DSP_MAX_FFT_SIZE=8192
