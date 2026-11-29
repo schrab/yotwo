@@ -303,3 +303,11 @@
   -8 KB internal) funding BLOCK 512 (+3 KB over BLOCK 256) — net +5 KB headroom, audio algorithm unchanged,
   gated by Task 13's golden test (corr >= 0.9449). Boot-log capture after flash is standing practice (R65
   lesson); the failing alloc to watch is frame_work (both tone failures named it).
+- Task 15: complete (commits 9bf3ca8..9dba151). decor.c/decor.h verbatim from the brief except decor_new honors the allocator (single zeroed 4,632 B block via dsp_malloc_internal at =1); PS_MONO 0 file-local define per the brief, all three cfg sites PS_MONO?1:2, feeder downmix + decor/interleave through the existing block buffer under #if PS_MONO. Suite 78/78 (parent baseline re-run: identical numerics), idf build green 0 warnings at BOTH settings (=1 needed a reconfigure for the dsp glob). Memory: =0 zero delta; =1 +2,048 B bss + 4,632 B internal heap, self-funded by the mono engine halving its internal ask (~-49 KB).
+- Task 15: complete (commits 9bf3ca8..9dba151, review **Approved**). decor.h/c byte-verbatim (one declared
+  deviation: decor_new honors the allocator — resolves the brief's own self-contradiction, calloc semantics via
+  alloc+memset); PS_MONO ships 0 (zero memory delta, R67); test_decor verbatim, suite 78/78; memory arithmetic
+  exact (decor_t 4632 B, decor_r 2048 B). Deferred minors: cross-#endif else armor note, decor.h aliasing-contract
+  line, s_decor not freed on engine loss, plan-mandated width-0 test weaker than contract, stale dsp_units.sh
+  header comment. Implementer bonus: parent-commit suite re-run from git archive proved all prior numerics
+  unchanged (golden corr 0.940134).
