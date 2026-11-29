@@ -311,3 +311,15 @@
   line, s_decor not freed on engine loss, plan-mandated width-0 test weaker than contract, stale dsp_units.sh
   header comment. Implementer bonus: parent-commit suite re-run from git archive proved all prior numerics
   unchanged (golden corr 0.940134).
+- R67 fix: complete (commits 569567d..f434a84, re-review **Approved** — the reviewer independently re-ran the
+  suite at HEAD: 78/78, golden corr 0.940134 byte-identical). win half-stored at (n/2+1) floats with the exact
+  mirror law (cos even; the old recomputed right half differed from its mirror by <=1 ULP in ~70% of bins — the
+  new window is exactly symmetric), all three win touchpoints carry the conditional index (fill, analysis,
+  frozen-mode synthesis included), sizing provably in-bounds at both engine sizes, internal ask -5116 B
+  (130076 -> 124960), BLOCK 512 live (one engine hop per driver-lock take). Ride-alongs landed (dsp_units.sh
+  header, decor.h aliasing line). Deferred minors: stale "funds BLOCK 256" comment at audio_pipeline.c:217,
+  ps.h alloc doc omits lut, pointer-split window reads unevaluated (next lever if ps_step margin tightens).
+  FLASHED to the bootloader-mode device 2026-11-30; boot capture running (r67-boot.log, 30-min window) — verify
+  "engine: paulstretch" + internal free (expect ~157K = 153755+8188-8188+... recompute: +8196-8188 win minus
+  +3072 buffers = net +5116 over the BLOCK-256 boot's 153755 -> expect ~158.9K) before reporting success.
+  Owner verdict pending: crackle at 1x-8x.
