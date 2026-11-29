@@ -86,9 +86,22 @@ static void draw(void)
 
 static void ui_task(void *arg)
 {
+    TickType_t shown_at = 0;   // when the battery view toggled on, for its 3 s timeout
     for (;;) {
+        // the battery readout is transient (R61): the owner wants it gone after
+        // 3 s, so the queue wait shrinks to the time the view has left
+        TickType_t wait = pdMS_TO_TICKS(5000);
+        if (s_battery_view) {
+            const TickType_t elapsed = xTaskGetTickCount() - shown_at;
+            wait = elapsed < pdMS_TO_TICKS(3000) ? pdMS_TO_TICKS(3000) - elapsed : 1;
+        }
         ui_event_t ev;
-        if (xQueueReceive((QueueHandle_t)arg, &ev, pdMS_TO_TICKS(5000)) != pdTRUE) {
+        if (xQueueReceive((QueueHandle_t)arg, &ev, wait) != pdTRUE) {
+            if (s_battery_view) {
+                s_battery_view = false;   // the readout's 3 s are up: back to the params
+                draw();
+                continue;
+            }
             ESP_LOGI(TAG, "ui idle 5s");   // diagnostic: proves this task is alive when the matrix is not
             continue;
         }
@@ -165,7 +178,10 @@ static void ui_task(void *arg)
         }
         case UI_EV_L_PRESS: s_battery_view = false; runtime_toggle_freeze(); break;
         case UI_EV_L_HOLD:  s_battery_view = false; runtime_set_pause(!runtime_pause()); break;
-        case UI_EV_POWER_PRESS: s_battery_view = !s_battery_view; break;   // R58
+        case UI_EV_POWER_PRESS:
+            s_battery_view = !s_battery_view;   // R58
+            if (s_battery_view) shown_at = xTaskGetTickCount();   // the 3 s clock starts
+            break;
         case UI_EV_POWER_HOLD:
             ESP_LOGI(TAG, "power off");
             gfx_clear();

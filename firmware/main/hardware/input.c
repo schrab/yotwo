@@ -93,6 +93,9 @@ static void input_task(void *arg)
     button_t power = { .pin = IOX_POWER_BUTTON, .consumed = true };  // still held from switching on
     bool plug_seen = false, plug_known = false;
     int plug_steady = 0;
+    static TickType_t last_fail_log;   // rate-limits the iox_read failure warning
+    static int s_read_fails;
+    static int polls;                  // counts polls for the raw-register cadence
     struct { button_t *b; ui_event_type_t press, hold; int hold_ms; } knobs[] = {
         { &left, UI_EV_L_PRESS, UI_EV_L_HOLD, HOLD_MS },
         { &right, UI_EV_R_PRESS, UI_EV_R_HOLD, HOLD_MS },
@@ -103,7 +106,21 @@ static void input_task(void *arg)
         poll_encoder(LEFT_IS_ENC1 ? 1 : 0, UI_EV_R_TURN);
 
         uint16_t in;
-        if (iox_read(&in) != ESP_OK) continue;
+        const esp_err_t err = iox_read(&in);
+        if (err != ESP_OK) {
+            // diagnostics for the dead button path, trimmed after: the old code
+            // continued silently, leaving us blind when the reads die
+            s_read_fails++;
+            if (xTaskGetTickCount() - last_fail_log >= pdMS_TO_TICKS(5000)) {
+                ESP_LOGW(TAG, "iox_read failed %d times (err=%s)", s_read_fails, esp_err_to_name(err));
+                s_read_fails = 0;
+                last_fail_log = xTaskGetTickCount();
+            }
+            continue;
+        }
+        // diagnostics for the dead button path, trimmed after: the raw register
+        // shows stuck/toggling/absent input lines at a 1 s cadence
+        if (++polls % 50 == 0) ESP_LOGI(TAG, "iox raw %04x", in);
         const bool l = !iox_bit(in, left.pin), r = !iox_bit(in, right.pin);
 
         // Both knobs down together is its own gesture and cancels their separate ones.
