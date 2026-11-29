@@ -9,6 +9,8 @@ static int pass, fail;
 
 #include "ring.h"
 #include "wav.h"
+#include "fft.h"
+#include <math.h>
 
 static void test_ring(void)
 {
@@ -125,11 +127,68 @@ static void test_wav(void)
     CHECK("truncated header", wav_parse(buf, 20, &wi) == WAV_ERR_TRUNCATED);
 }
 
+static void test_fft(void)
+{
+    CHECK("fft refuses non-power-of-two", fft_init(4000) != 0);
+    CHECK("fft takes 4096", fft_init(4096) == 0);
+    CHECK("fft_ready agrees", fft_ready(4096) != 0 && fft_ready(8192) == 0);
+    CHECK("backend is named", fft_backend() != NULL && fft_backend()[0] != 0);
+
+    // A sine at bin 64 must peak at 64. Its conjugate twin lives at bin n-64, outside
+    // the packed half spectrum, so bin n/2-64 (64's k2 partner) must stay empty: the
+    // half spectrum of a real signal has no internal mirror. A conjugated-twiddle bug
+    // puts ~n/40 there (2.5x the threshold below) while the peak at 64 still reads
+    // fine, so this pins the split's W sign.
+    const int n = 4096;
+    float buf[4096];
+    for (int i = 0; i < n; i++) buf[i] = 0.5f * sinf(2.0f * 3.14159265f * 64.0f * i / n);
+    fft_forward(buf, n);
+    const float mag64 = sqrtf(buf[2 * 64] * buf[2 * 64] + buf[2 * 64 + 1] * buf[2 * 64 + 1]);
+    const float magmir = sqrtf(buf[2 * (n / 2 - 64)] * buf[2 * (n / 2 - 64)] + buf[2 * (n / 2 - 64) + 1] * buf[2 * (n / 2 - 64) + 1]);
+    CHECK("sine peaks at its bin", fabsf(mag64 - 0.5f * n / 2) < 0.01f * n);
+    CHECK("and leaves its half-spectrum mirror empty", magmir < 0.01f * n);
+    CHECK("DC slot holds DC (near zero here)", fabsf(buf[0]) < 0.01f * n);
+    CHECK("Nyquist slot holds Nyquist (near zero here)", fabsf(buf[1]) < 0.01f * n);
+
+    // Roundtrip identity on a random signal. This test is the definition of correct
+    // for the composite: if it fails, fix the algebra, never the tolerance.
+    uint32_t s = 7;
+    float ref[4096];
+    for (int i = 0; i < n; i++) {
+        s = s * 1664525u + 1013904223u;
+        ref[i] = buf[i] = (int32_t)s / 2147483648.0f;
+    }
+    fft_forward(buf, n);
+    fft_inverse(buf, n);
+    float err = 0;
+    for (int i = 0; i < n; i++) if (fabsf(buf[i] - ref[i]) > err) err = fabsf(buf[i] - ref[i]);
+    CHECK("roundtrip identity", err < 1e-3f);
+
+    // Impulse: flat magnitude across bins (even and odd positions both).
+    for (int pos = 0; pos < 2; pos++) {
+        for (int i = 0; i < n; i++) buf[i] = 0;
+        buf[pos] = 1;
+        fft_forward(buf, n);
+        int flat = 1;
+        for (int k = 1; k < n / 2 && flat; k++) {
+            const float m = sqrtf(buf[2 * k] * buf[2 * k] + buf[2 * k + 1] * buf[2 * k + 1]);
+            if (fabsf(m - 1) > 0.02f) flat = 0;
+        }
+        CHECK(pos == 0 ? "even impulse is flat" : "odd impulse is flat", flat);
+    }
+
+    // Same at 8192: the tables rebuild for the largest size only when asked.
+    CHECK("re-init at 8192", fft_init(8192) == 0);
+    CHECK("ready moved to 8192", fft_ready(4096) == 0 && fft_ready(8192) != 0);
+    fft_deinit();
+}
+
 int main(void)
 {
     test_ring();
     test_ring_clips();
     test_wav();
+    test_fft();
     printf("dsp units: %d passed, %d failed\n", pass, fail);
     return fail != 0;
 }

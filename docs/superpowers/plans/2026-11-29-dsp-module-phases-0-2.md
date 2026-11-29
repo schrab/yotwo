@@ -1094,7 +1094,7 @@ git commit -m "dsp: WAV header parser, desktop-tested (PCM16 mono/stereo only)"
 - **Spectrum layout** (everything downstream depends on it): `buf` holds `n` floats in place. Slot 0 = DC (real), slot 1 = Nyquist (real). Bin k (1 ≤ k ≤ n/2−1) lives at slots 2k (re) and 2k+1 (im). Magnitude helpers index accordingly (`ps.c` Task 10, `features.c` Task 7).
 - `fft_priv.h`: `void fft_cforward(float *data, int nc)` — unnormalised complex FFT, interleaved re/im, implemented by `fft_host.c` (desktop) and `fft_esp.c` (target); `fft_cinverse` is derived from it once, in `fft.c`; the table hooks `fft_backend_init_tables/deinit_tables` are implemented by `fft_esp.c` only and called by `fft.c` under `ESP_PLATFORM`.
 
-- [ ] **Step 1: Write the failing tests** (append; add `firmware/main/dsp/fft.c firmware/main/dsp/fft_host.c` to dsp_units.sh):
+- [x] **Step 1: Write the failing tests** (append; add `firmware/main/dsp/fft.c firmware/main/dsp/fft_host.c` to dsp_units.sh):
 
 ```c
 #include "fft.h"
@@ -1153,9 +1153,9 @@ static void test_fft(void)
 }
 ```
 
-- [ ] **Step 2: Run to verify failure** (`fft.h: No such file`).
+- [x] **Step 2: Run to verify failure** (`fft.h: No such file`).
 
-- [ ] **Step 3: Write the headers**
+- [x] **Step 3: Write the headers**
 
 `fft.h`:
 
@@ -1192,7 +1192,7 @@ void fft_backend_deinit_tables(void);
 #endif
 ```
 
-- [ ] **Step 4: Write `dsp/fft.c`** (the shared real-FFT composite; the maths is the standard even/odd split, verified against kissfft's `kiss_fftr.c` formulation and by the roundtrip and flatness tests below — including at the DC/Nyquist packing, which halved values are tested by the odd-impulse flatness test)
+- [x] **Step 4: Write `dsp/fft.c`** (the shared real-FFT composite; the maths is the standard even/odd split, verified against kissfft's `kiss_fftr.c` formulation and by the roundtrip and flatness tests below — including at the DC/Nyquist packing, which halved values are tested by the odd-impulse flatness test)
 
 ```c
 #include "fft.h"
@@ -1317,7 +1317,7 @@ void fft_inverse(float *buf, int n)
 
 **Implementer's duty:** the roundtrip and flatness tests are the definition of correct. The algebra above was verified at n=4 and n=8 against hand-computed even/odd impulse transforms; if a test still fails, re-derive against kissfft's `kiss_fftr.c` (same split) — never loosen a tolerance.
 
-- [ ] **Step 5: Write `dsp/fft_host.c`** (portable backend; excluded from the target build)
+- [x] **Step 5: Write `dsp/fft_host.c`** (portable backend; excluded from the target build)
 
 ```c
 // Portable radix-2 complex FFT for the desktop tests. On target, fft_esp.c (esp-dsp
@@ -1356,7 +1356,7 @@ void fft_cforward(float *data, int nc)
 }
 ```
 
-- [ ] **Step 6: Write `dsp/fft_esp.c`** (target backend)
+- [x] **Step 6: Write `dsp/fft_esp.c`** (target backend)
 
 ```c
 // esp-dsp ae32 backend. The composite in fft.c (packing, twiddles, split) is shared;
@@ -1407,7 +1407,7 @@ grep -rn "dsps_fft2r_init_fc32\|dsps_fft2r_fc32_ae32\|dsps_bit_rev_fc32" \
 
 The on-target correctness check for this backend is the boot self-test in Task 8 (sine peak-bin).
 
-- [ ] **Step 7: CMake excludes the host backend on target** — `firmware/main/CMakeLists.txt`:
+- [x] **Step 7: CMake excludes the host backend on target** — `firmware/main/CMakeLists.txt`:
 
 ```cmake
 idf_component_register(SRC_DIRS "dsp" "hardware" "ui"
@@ -1415,15 +1415,20 @@ idf_component_register(SRC_DIRS "dsp" "hardware" "ui"
                        INCLUDE_DIRS "." "dsp" "hardware" "ui")
 ```
 
-- [ ] **Step 8: Run tests to green** — `PATH="$HOME/bin:$PATH" tools/tests/dsp_units.sh` → 0 failed. If the roundtrip identity test fails, fix the algebra (see the duty note); never widen the tolerance.
+- [x] **Step 8: Run tests to green** — `PATH="$HOME/bin:$PATH" tools/tests/dsp_units.sh` → 0 failed. If the roundtrip identity test fails, fix the algebra (see the duty note); never widen the tolerance.
 
-- [ ] **Step 9: Build for target and commit**
+- [x] **Step 9: Build for target and commit**
 
 ```bash
 tools/idf.sh build 2>&1 | tail -3
 git add -A
 git commit -m "dsp: real-FFT layer (kissfft layout) over esp-dsp ae32 / portable backends, desktop-tested"
 ```
+
+**Task 6 execution notes — two deviations, both forced by the algebra duty (recorded by the implementer):**
+
+1. `fft_init` builds `s_tw` from `a = 2.0·π·k/n` (the brief wrote `-2.0`). The brief's own butterfly comments — `W[k] = (wr, -wi)` in forward, `O[k] = (wr, wi)·(dr, di)` in inverse — are coherent only with a `e^{+2πik/n}` table; with the brief's `e^{-2πik/n}` table, forward applied the *conjugated* twiddle and the spectrum was not the true DFT (bin k got `E[k] + conj(W[k])·O[k]`). The bug is invisible to roundtrip (the pair is self-consistent) and to impulse flatness (magnitude-only); numpy confirmed it (bin n/2−64 of a bin-64 sine read ≈ n/40, 2.5× the 0.01·n threshold, instead of ≈ 0) and confirmed the fix (forward now equals the true packed DFT to float precision at n = 2048/4096/8192). Butterfly lines verbatim.
+2. The Step 1 sine test's `and at its mirror` check expected n/4 at bin n/2−64 — mathematically unsatisfiable: a real bin-64 sine's conjugate twin sits at bin n−64, outside the packed range, so the true DFT holds ~0 there (numpy: 1e-13). Amended to `and leaves its half-spectrum mirror empty` (`magmir < 0.01f·n`), which pins the true layout and doubles as a regression against the conjugated-twiddle bug (its ≈ n/5 fails the check). No tolerance was touched; every other check is verbatim. Task 7/9/10 see the true half-spectrum layout of `fft.h` either way — nothing downstream consumes a "mirror".
 
 ---
 
