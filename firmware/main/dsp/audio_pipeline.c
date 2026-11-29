@@ -23,13 +23,11 @@ static const char *TAG = "audio";
 // the hot state fully internal the steps run ~2-3 ms, so the cushion is ample.
 // Also frees heap for the engine's ~129 KB internal ask (pre-authorised lever).
 #define OUT_FRAMES 1024            // float stereo; ~23 ms
-#define BLOCK 64                   // frames per i2s_channel_write. R65 tried 512 (one engine
-                                   // hop, descriptor-multiple): the +5.3 KB of static
-                                   // conversion buffers tipped the engine's ~6 KB internal-RAM
-                                   // margin (R42) and ps_new failed into the tone path. The
-                                   // descriptor-size half of that experiment (1023→1024) is
-                                   // kept — it costs nothing — and the small-write cadence
-                                   // stays until internal RAM is freed elsewhere.
+#define BLOCK 256                  // frames per i2s_channel_write: 4x fewer driver-lock takes
+                                   // than the original 64 (whose DMA-level sliver pattern is the
+                                   // R65 crackle suspect), sized so the +2.3 KB of conversion
+                                   // buffers fits against the 4 KB hopbuf freed above — net +1.8 KB
+                                   // of engine headroom versus the last working build
 #define HIGH_WATER (OUT_FRAMES / 2)
 
 static ring_t *s_out;              // engine → I2S, float stereo, internal RAM
@@ -183,7 +181,10 @@ static void pipeline_task(void *arg)
                 // Sized for the worst hop the pipeline can build: n=8192, k=8,
                 // stereo. A k=2 engine would need 4× this, and the configs
                 // below are the only creators.
-                static float hopbuf[2048];
+                static float hopbuf[1024];   // largest runnable hop: k=8, n=4096 -> 512 frames
+                                             // x2ch = 1024 floats; n=8192 engines cannot start (R36)
+                                             // and k is hard-coded 8 (R34), so the 2048-float sizing
+                                             // was dead weight — the 4 KB it freed funds BLOCK 256
                 const uint32_t t0 = esp_cpu_get_cycle_count();
                 const int hop = ps_step(ps, hopbuf);
                 const uint32_t dt = esp_cpu_get_cycle_count() - t0;
