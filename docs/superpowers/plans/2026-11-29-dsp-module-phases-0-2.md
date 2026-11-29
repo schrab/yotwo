@@ -480,7 +480,11 @@ static void ui_task(void *arg)
 void ui_init(QueueHandle_t events)
 {
     draw();
-    xTaskCreatePinnedToCore(ui_task, "ui", 4096, events, 3, NULL, 1);
+    if (events) {
+        xTaskCreatePinnedToCore(ui_task, "ui", 4096, events, 3, NULL, 1);
+    } else {
+        ESP_LOGW(TAG, "no controls: the UI will not respond");
+    }
     ESP_LOGI(TAG, "ui up");
 }
 ```
@@ -962,17 +966,18 @@ static void test_wav(void)
     CHECK("its fields", wi.rate == 44100 && wi.channels == 2 && wi.bits == 16 &&
                            wi.data_off == 36 && wi.data_len == 4096 - 45);
 
-    const int n2 = build_wav(buf, 48000, 1, 16, 1000, 12);
+    const int n2 = build_wav(buf, 48000, 1, 16, 1000, 13);
     CHECK("wav with a LIST chunk parses", wav_parse(buf, n2, &wi) == 0);
-    CHECK("data offset skips the LIST", wi.data_off == 36 + 8 + 12 + 1 && wi.rate == 48000);
+    // 36 (through fmt) + 8 + 13 + 1 (odd chunks are word-padded) = 58.
+    CHECK("data offset skips the LIST", wi.data_off == 58 && wi.rate == 48000);
 
     build_wav(buf, 44100, 2, 16, 100, 0); buf[20] = 3;  // fmt tag: IEEE float
     CHECK("float wavs are refused", wav_parse(buf, n, &wi) == WAV_ERR_FORMAT);
     build_wav(buf, 44100, 2, 24, 100, 0); buf[20] = 1;
     CHECK("24-bit wavs are refused", wav_parse(buf, n, &wi) == WAV_ERR_FORMAT);
-    build_wav(buf, 44100, 2, 16, 100, 0); put16(buf + 10, 3);  // channels = 3
+    build_wav(buf, 44100, 2, 16, 100, 0); put16(buf + 22, 3);  // channels live at fmt+10
     CHECK(">2 channels refused", wav_parse(buf, n, &wi) == WAV_ERR_FORMAT);
-    build_wav(buf, 44100, 2, 16, 100, 0); put32(buf + 12, 192000);
+    build_wav(buf, 44100, 2, 16, 100, 0); put32(buf + 24, 192000);  // rate at fmt+12
     CHECK("rate out of range refused", wav_parse(buf, n, &wi) == WAV_ERR_FORMAT);
     CHECK("not a wav", wav_parse((const uint8_t *)"OggS........", 12, &wi) == WAV_ERR_NOT_WAV);
     build_wav(buf, 44100, 2, 16, 100, 0);
@@ -1717,7 +1722,6 @@ static const char *TAG = "audio";
 static ring_t *s_out;              // engine → I2S, float stereo, internal RAM
 static ring_t *s_in;               // file → engine, int16 stereo, PSRAM
 static atomic_int s_underruns;
-static volatile int s_cycles_max;  // worst block cost since the last log line
 
 // Tone fallback: a soft 220 Hz sine pair, slightly detuned, so a card-less player
 // still proves the whole output chain by ear.
@@ -1777,7 +1781,6 @@ static void pipeline_task(void *arg)
             ESP_LOGI(TAG, "out %d/%d, in %d, underruns %d",
                      ring_count(s_out), OUT_FRAMES, s_in ? ring_count(s_in) : -1,
                      atomic_load(&s_underruns));
-            s_cycles_max = 0;
         }
     }
 }
@@ -1871,7 +1874,7 @@ int ps_step(ps_t *ps, float *out);      // writes hop × channels floats; return
 int ps_hop(const ps_t *ps);
 ```
 
-- [ ] **Step 1: Write the failing rate test** (append; add `firmware/main/dsp/ps.c` to dsp_units.sh; also add `fft_init(4096);` at the top of `main()` — ps tests need live tables):
+- [ ] **Step 1: Write the failing rate test** (append; add `firmware/main/dsp/ps.c` to dsp_units.sh; also add, in `main()`, immediately **after** the `test_fft()` call — test_fft deliberately leaves the tables deinitialised, and the ps suites need them live — the line `if (fft_init(4096) != 0) return 1;`):
 
 ```c
 #include "ps.h"
@@ -2597,7 +2600,7 @@ static float *read_f32(const char *path, long *n_frames)
     float *buf = malloc(bytes);
     if (buf && fread(buf, 1, bytes, f) != (size_t)bytes) { free(buf); buf = NULL; }
     fclose(f);
-    *n_frames = buf ? bytes / 4 : 0;   // interleaved stereo: 2 floats per frame
+    *n_frames = buf ? bytes / 8 : 0;   // interleaved stereo float32: 8 bytes per frame
     return buf;
 }
 
@@ -2785,7 +2788,13 @@ bool runtime_take_freeze(void) { return atomic_exchange(&s_freeze_req, 0) != 0; 
 
 (add `#include "runtime.h"`.)
 
-- [ ] **Step 3: Drive the engine in `audio_pipeline.c`.** In `pipeline_task`, after `board_audio_open` succeeds, replace the tone/passthrough selection with:
+- [ ] **Step 3: Drive the engine in `audio_pipeline.c`.** First add next to `s_underruns`:
+
+```c
+static volatile int s_cycles_max;  // worst ps_step cost since the last log line
+```
+
+Then, in `pipeline_task`, after `board_audio_open` succeeds, replace the tone/passthrough selection with:
 
 ```c
     s_in = file_input_ring();
@@ -2802,54 +2811,59 @@ bool runtime_take_freeze(void) { return atomic_exchange(&s_freeze_req, 0) != 0; 
     ESP_LOGI(TAG, "engine: %s", tone ? "tone" : "paulstretch n4096 k8 d4");
 ```
 
-and the render section of the loop (replacing the passthrough branch):
+and the render section of the loop (replacing the whole fill-loop). Input feeding goes in 1024-frame sub-chunks — several `ps_feed` calls append, and this keeps the conversion buffers at a few KB instead of a full 8192-frame window (96 KB) in internal RAM:
 
 ```c
         while (ring_space(s_out) > OUT_FRAMES - HIGH_WATER) {
             if (tone) {
                 tone_render(block, BLOCK);
-            } else {
-                if (runtime_pause()) {
-                    memset(block, 0, sizeof(block));   // paused: silence, engine intact
-                } else {
-                    // Apply pending requests, then slew the stretch toward its target.
-                    const int wn = runtime_take_window();
-                    if (wn && wn != cur_n) {
-                        ps_free(ps);
-                        if (fft_init(wn) != 0) {
-                            ESP_LOGE(TAG, "fft tables for %d refused", wn);
-                            tone = true;
-                            break;
-                        }
-                        const ps_cfg_t cfg = { .n = wn, .k = 8, .decim = 4, .channels = 2, .sample_rate = FS };
-                        cur_n = wn;
-                        ps = ps_new(&cfg, &mem);
-                        if (!ps) { tone = true; ESP_LOGE(TAG, "rebuild failed"); break; }
-                        ps_set_stretch(ps, stretch);
-                        ESP_LOGI(TAG, "window -> %d (brief gap while the OLA refills)", wn);
-                    }
-                    if (runtime_take_freeze()) ps_set_freeze(ps, !ps_is_frozen(ps));
-                    const float target = runtime_take_stretch();
-                    stretch += (target - stretch) * 0.02f;   // ~slew over half a second
-                    ps_set_stretch(ps, stretch);
-
-                    const int need = ps_input_needed(ps);
-                    if (need) {
-                        if (ring_count(s_in) < need) break;  // feeder behind: ride the ring
-                        static int16_t raw[8192 * 2];        // worst case: a full window
-                        ring_read(s_in, raw, need);
-                        static float fbuf[8192 * 2];
-                        for (int i = 0; i < need * 2; i++) fbuf[i] = raw[i] / 32768.0f;
-                        ps_feed(ps, fbuf, need);
-                    }
-                    static float hopbuf[8192];               // worst hop × 2 channels
-                    const uint32_t t0 = esp_cpu_get_cycle_count();
-                    const int hop = ps_step(ps, hopbuf);
-                    const uint32_t dt = esp_cpu_get_cycle_count() - t0;
-                    if ((int)dt > s_cycles_max) s_cycles_max = (int)dt;
-                    if (hop) ring_write(s_out, hopbuf, hop);
-                }
                 ring_write(s_out, block, BLOCK);
+            } else if (runtime_pause()) {
+                memset(block, 0, sizeof(block));   // paused: silence, engine intact
+                ring_write(s_out, block, BLOCK);
+            } else {
+                // Apply pending requests, then slew the stretch toward its target.
+                const int wn = runtime_take_window();
+                if (wn && wn != cur_n) {
+                    ps_free(ps);
+                    if (fft_init(wn) != 0) {
+                        ESP_LOGE(TAG, "fft tables for %d refused", wn);
+                        tone = true;
+                        break;
+                    }
+                    const ps_cfg_t cfg = { .n = wn, .k = 8, .decim = 4, .channels = 2, .sample_rate = FS };
+                    cur_n = wn;
+                    ps = ps_new(&cfg, &mem);
+                    if (!ps) { tone = true; ESP_LOGE(TAG, "rebuild failed"); break; }
+                    ps_set_stretch(ps, stretch);
+                    ESP_LOGI(TAG, "window -> %d (brief gap while the OLA refills)", wn);
+                }
+                if (runtime_take_freeze()) ps_set_freeze(ps, !ps_is_frozen(ps));
+                const float target = runtime_take_stretch();
+                stretch += (target - stretch) * 0.02f;   // ~slew over half a second
+                ps_set_stretch(ps, stretch);
+
+                // Feed what the engine asks for, in sub-chunks (ps_feed appends).
+                const int need = ps_input_needed(ps);
+                int fed = 0;
+                while (fed < need) {
+                    static int16_t raw[2048];            // 1024 stereo int16 frames
+                    static float fbuf[2048];
+                    const int want = need - fed < 1024 ? need - fed : 1024;
+                    if (ring_count(s_in) < want) break;  // feeder behind: ride the ring
+                    ring_read(s_in, raw, want);
+                    for (int i = 0; i < want * 2; i++) fbuf[i] = raw[i] / 32768.0f;
+                    ps_feed(ps, fbuf, want);
+                    fed += want;
+                }
+                if (fed < need) break;
+
+                static float hopbuf[8192];               // worst hop × 2 channels (k=2, n=8192)
+                const uint32_t t0 = esp_cpu_get_cycle_count();
+                const int hop = ps_step(ps, hopbuf);
+                const uint32_t dt = esp_cpu_get_cycle_count() - t0;
+                if ((int)dt > s_cycles_max) s_cycles_max = (int)dt;
+                if (hop) ring_write(s_out, hopbuf, hop); else break;
             }
         }
 ```
