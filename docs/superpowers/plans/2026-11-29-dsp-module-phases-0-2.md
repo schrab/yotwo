@@ -939,7 +939,7 @@ git commit -m "dsp: SPSC frame ring + internal/PSRAM allocator, desktop-tested"
 **Interfaces:**
 - Produces: `int wav_parse(const uint8_t *buf, size_t len, wav_info_t *out)` returning 0 or a `WAV_ERR_*` code; `struct wav_info_t { int rate, channels, bits; long data_off, data_len; }`. The file task (Task 8) parses its first 64 KB through this.
 
-- [ ] **Step 1: Write the failing tests** (append to `dsp_test_main.c`; add `test_wav();` to `main()`; add `firmware/main/dsp/wav.c` to dsp_units.sh's compile line):
+- [x] **Step 1: Write the failing tests** (append to `dsp_test_main.c`; add `test_wav();` to `main()`; add `firmware/main/dsp/wav.c` to dsp_units.sh's compile line):
 
 ```c
 #include "wav.h"
@@ -997,9 +997,9 @@ static void test_wav(void)
 }
 ```
 
-- [ ] **Step 2: Run to verify failure** — `PATH="$HOME/bin:$PATH" tools/tests/dsp_units.sh` → compile error, `wav.h: No such file`.
+- [x] **Step 2: Run to verify failure** — `PATH="$HOME/bin:$PATH" tools/tests/dsp_units.sh` → compile error, `wav.h: No such file`.
 
-- [ ] **Step 3: Write `firmware/main/dsp/wav.h` and `wav.c`**
+- [x] **Step 3: Write `firmware/main/dsp/wav.h` and `wav.c`**
 
 `wav.h`:
 
@@ -1071,9 +1071,9 @@ int wav_parse(const uint8_t *buf, size_t len, wav_info_t *out)
 }
 ```
 
-- [ ] **Step 4: Run to green** — `PATH="$HOME/bin:$PATH" tools/tests/dsp_units.sh` → 0 failed.
+- [x] **Step 4: Run to green** — `PATH="$HOME/bin:$PATH" tools/tests/dsp_units.sh` → 0 failed.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add -A

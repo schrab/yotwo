@@ -8,6 +8,7 @@ static int pass, fail;
 #define CHECK(what, cond) do { if (cond) pass++; else { fail++; printf("FAIL: %s\n", what); } } while (0)
 
 #include "ring.h"
+#include "wav.h"
 
 static void test_ring(void)
 {
@@ -43,9 +44,92 @@ static void test_ring(void)
     ring_free(r);
 }
 
+// Clip-branch coverage the Task 4 review asked for (R19): writes clamp to space,
+// reads clamp to count, and count reflects the clamp in both directions.
+static void test_ring_clips(void)
+{
+    ring_t *r = ring_new(8, 4, malloc);   // 8 frames of 4 bytes
+    CHECK("clip ring allocs", r != NULL);
+
+    const uint8_t in[10 * 4] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+                                 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+                                 33, 34, 35, 36, 37, 38, 39, 40 };
+    CHECK("write past capacity returns capacity", ring_write(r, in, 10) == 8);
+    CHECK("count sits at capacity", ring_count(r) == 8 && ring_space(r) == 0);
+
+    uint8_t out[5 * 4];
+    CHECK("drain to three", ring_read(r, out, 5) == 5);
+    CHECK("three frames remain", ring_count(r) == 3);
+    CHECK("read past count returns count", ring_read(r, out, 5) == 3);
+    CHECK("clipped frames kept order", memcmp(out, in + 20, 3 * 4) == 0);
+    CHECK("drained ring is empty", ring_count(r) == 0);
+
+    ring_free(r);
+}
+
+static void put32(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
+static void put16(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
+
+// Builds a minimal RIFF/WAVE: fmt (16 bytes) then data, with `list_len` bytes of a LIST
+// chunk between them when list_len > 0. Returns the total length written.
+static int build_wav(uint8_t *p, int rate, int channels, int bits, int data_len, int list_len)
+{
+    const int fmt_sz = 16;
+    const int riff = 4 + (8 + fmt_sz) + (list_len ? 8 + list_len + (list_len & 1) : 0) + (8 + data_len);
+    memcpy(p, "RIFF", 4); put32(p + 4, riff); memcpy(p + 8, "WAVE", 4);
+    int p0 = 12;
+    memcpy(p + p0, "fmt ", 4); put32(p + p0 + 4, fmt_sz);
+    put16(p + p0 + 8, 1); put16(p + p0 + 10, channels);
+    put32(p + p0 + 12, rate); put32(p + p0 + 16, rate * channels * bits / 8);
+    put16(p + p0 + 20, channels * bits / 8); put16(p + p0 + 22, bits);
+    p0 += 8 + fmt_sz;
+    if (list_len) {
+        memcpy(p + p0, "LIST", 4); put32(p + p0 + 4, list_len);
+        memset(p + p0 + 8, 0x41, list_len);
+        p0 += 8 + list_len + (list_len & 1);
+    }
+    memcpy(p + p0, "data", 4); put32(p + p0 + 4, data_len);
+    return p0 + 8 + data_len;
+}
+
+static void test_wav(void)
+{
+    uint8_t buf[4096];
+    wav_info_t wi;
+    const int n = build_wav(buf, 44100, 2, 16, 4096 - 45, 0);
+    CHECK("plain stereo wav parses", wav_parse(buf, n, &wi) == 0);
+    CHECK("its fields", wi.rate == 44100 && wi.channels == 2 && wi.bits == 16 &&
+                           wi.data_off == 36 && wi.data_len == 4096 - 45);
+
+    const int n2 = build_wav(buf, 48000, 1, 16, 1000, 13);
+    CHECK("wav with a LIST chunk parses", wav_parse(buf, n2, &wi) == 0);
+    // 36 (through fmt) + 8 + 13 + 1 (odd chunks are word-padded) = 58.
+    CHECK("data offset skips the LIST", wi.data_off == 58 && wi.rate == 48000);
+
+    // the feeder parses only the first 64 KB of a file: a data chunk that runs
+    // past the buffer is normal, its declared length is what the feeder streams by
+    build_wav(buf, 44100, 2, 16, 200000, 0);
+    CHECK("data chunk past the buffer end parses", wav_parse(buf, 512, &wi) == 0);
+    CHECK("its declared length survives", wi.data_off == 36 && wi.data_len == 200000);
+
+    build_wav(buf, 44100, 2, 16, 100, 0); buf[20] = 3;  // fmt tag: IEEE float
+    CHECK("float wavs are refused", wav_parse(buf, n, &wi) == WAV_ERR_FORMAT);
+    build_wav(buf, 44100, 2, 24, 100, 0); buf[20] = 1;
+    CHECK("24-bit wavs are refused", wav_parse(buf, n, &wi) == WAV_ERR_FORMAT);
+    build_wav(buf, 44100, 2, 16, 100, 0); put16(buf + 22, 3);  // channels live at fmt+10
+    CHECK(">2 channels refused", wav_parse(buf, n, &wi) == WAV_ERR_FORMAT);
+    build_wav(buf, 44100, 2, 16, 100, 0); put32(buf + 24, 192000);  // rate at fmt+12
+    CHECK("rate out of range refused", wav_parse(buf, n, &wi) == WAV_ERR_RATE);
+    CHECK("not a wav", wav_parse((const uint8_t *)"OggS........", 12, &wi) == WAV_ERR_NOT_WAV);
+    build_wav(buf, 44100, 2, 16, 100, 0);
+    CHECK("truncated header", wav_parse(buf, 20, &wi) == WAV_ERR_TRUNCATED);
+}
+
 int main(void)
 {
     test_ring();
+    test_ring_clips();
+    test_wav();
     printf("dsp units: %d passed, %d failed\n", pass, fail);
     return fail != 0;
 }
