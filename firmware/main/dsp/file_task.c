@@ -13,7 +13,7 @@
 static const char *TAG = "file";
 
 #define DIR_PATH "/sdcard/dsp"
-#define RING_FRAMES 262144   // 2^18 stereo int16 frames ≈ 3 s at 44.1 kHz (2 MB of PSRAM)
+#define RING_FRAMES 262144   // 2^18 stereo int16 frames = 1 MiB of PSRAM, ~5.9 s at 44.1 kHz
 #define CHUNK 1024           // frames per fread: 4 KB
 
 static ring_t *s_ring;
@@ -64,6 +64,7 @@ static void feed_loop(void *arg)
         return;
     }
     ESP_LOGI(TAG, "%d Hz x %d ch, %ld bytes of data", wi.rate, wi.channels, wi.data_len);
+    if (wi.rate != 44100) ESP_LOGW(TAG, "%d Hz: plays at the wrong speed (output clock is fixed at 44100)", wi.rate);
     // a >2 GB declared data size wraps negative on the 32-bit target
     if (wi.data_len <= 0) {
         ESP_LOGE(TAG, "%s: not playable (data length %ld)", path, wi.data_len);
@@ -84,8 +85,11 @@ static void feed_loop(void *arg)
     static int16_t chunk[CHUNK * 2];   // stereo int16 frames; file-static, internal
     for (;;) {
         // Loop the file forever: the drone does not end.
-        size_t n;
-        while ((n = fread(chunk, 4, CHUNK, f)) > 0) {
+        for (;;) {
+            // element size 2 for mono so the duplication loop sees each sample once;
+            // a 4-byte read would leave half the file's samples unread
+            const size_t n = fread(chunk, wi.channels == 1 ? 2 : 4, CHUNK, f);
+            if (n == 0) break;
             if (wi.channels == 1) {   // mono file: duplicate into stereo frames in place
                 for (int i = (int)n - 1; i >= 0; i--) {
                     chunk[2 * i] = chunk[2 * i + 1] = chunk[i];
@@ -101,6 +105,7 @@ static void feed_loop(void *arg)
         if (ferror(f)) ESP_LOGW(TAG, "read error, looping anyway");
         clearerr(f);
         fseek(f, wi.data_off + 8, SEEK_SET);  // R20
+        vTaskDelay(pdMS_TO_TICKS(100));  // a dying card would otherwise spin here and flood the log
     }
 }
 
