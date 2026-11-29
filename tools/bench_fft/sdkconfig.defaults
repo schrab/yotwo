@@ -1,0 +1,5 @@
+CONFIG_IDF_TARGET="esp32"
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+# DSP_MAX_FFT_SIZE is a Kconfig choice: select the size option, not the value symbol.
+CONFIG_DSP_MAX_FFT_SIZE_8192=y
