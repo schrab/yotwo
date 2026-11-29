@@ -128,12 +128,15 @@ magnitudes |X| kept → new phases = phase-LUT[xorshift] → IFFT → Hann again
   default) and magnitudes are linearly interpolated between — inaudible under
   randomised phases, ~40% total FFT-cost saving. This is what fits stereo at
   44.1 kHz on one core.
-- **Stereo budget** (Qwen's numbers, to be confirmed by the Phase-0
-  benchmark): N=4096, K=8 costs ~42 MFLOPS stereo at 44.1 kHz before
-  decimation; esp-dsp's ae32 kernels deliver ~80–120 MFLOPS. With
-  decimation: roughly 25–33% of one core. Fallback ladder without redesign:
-  N=4096/K=8 → N=4096/K=4 → mono + pseudo-stereo decorrelator (short
-  allpass/delay pair, `width` parameter).
+- **Stereo budget** (measured on target by the Phase-0 benchmark — Yoto
+  Player Gen 2, ESP32-D0WD rev v1.0, 240 MHz; `tools/bench_fft/RESULTS.md`):
+  chosen defaults are **n = 4096, k = 8, decim = 4**. The ae32 complex FFT
+  at n/2 = 2048 points measures 1424 µs; per hop each channel runs one IFFT
+  plus an amortised FFT every 4th block (1424 µs × 1.25 = 1780 µs), so
+  sequential stereo costs 3560 µs against the 11.61 ms hop — 30.7% of one
+  core, under the 50% budget with headroom. Fallback ladder without
+  redesign: N=4096/K=8 → N=4096/K=4 → mono + pseudo-stereo decorrelator
+  (short allpass/delay pair, `width` parameter).
 - **Parameters** (initial set, all mod-mappable): `stretch` (1–40×, log),
   `window` (4096/8192 switch), `spread` (one-pole spectral tilt on magnitudes
   before the IFFT), `tone` (magnitude floor = tonal-vs-noise balance),
