@@ -279,6 +279,71 @@ static void test_ps_rate(void)
     ps_free(ps2);
 }
 
+// Task 10: the real analysis/synthesis must preserve level through the window²-OLA
+// and the analysis magnitudes must be readable via the accessors.
+static void test_ps_energy(void)
+{
+    const ps_cfg_t cfg = { .n = 4096, .k = 8, .decim = 1, .channels = 2, .sample_rate = 44100 };
+    const ps_alloc_t mem = { .alloc = malloc, .release = free };
+    ps_t *ps = ps_new(&cfg, &mem);
+    CHECK("ps energy allocs", ps != NULL);
+    ps_set_stretch(ps, 4.0f);
+
+    // White-ish noise (uniform ±0.2, RMS 0.1155) at stretch 4. The window²-OLA
+    // output holds sqrt(35/(48k)) ≈ 0.30 of the input RMS at k=8: the analysis
+    // window, the synthesis window and the hop-to-hop phase randomisation each
+    // cost energy, and gain 8/(3k) normalises only the Hann² OLA sum (unity for
+    // correlated hops, which random phases never are).
+    static float in[4096 * 2], out[512 * 2];
+    const int hop = ps_hop(ps);
+    uint32_t s = 99;
+    double p_out = 0;
+    long hops_done = 0;
+    for (int block = 0; block < 300 && hops_done < 208; block++) {
+        for (int i = 0; i < 4096; i++) {
+            s = s * 1664525u + 1013904223u;
+            const float v = (int32_t)s / 2147483648.0f * 0.2f;
+            in[2 * i] = v; in[2 * i + 1] = v;
+        }
+        ps_feed(ps, in, 4096);
+        for (;;) {
+            if (ps_input_needed(ps)) break;
+            if (!ps_step(ps, out)) break;
+            hops_done++;
+            if (hops_done > 8) {   // skip the OLA fill-in transient at the head
+                for (int j = 0; j < hop * 2; j++) p_out += (double)out[j] * out[j];
+            }
+        }
+    }
+    const long measured = hops_done - 8;
+    const double rms_out = sqrt(p_out / (measured * hop * 2));   // the samples actually summed
+    printf("ps energy: rms_out = %f\n", rms_out);
+    CHECK("stretched noise keeps its predicted level", rms_out > 0.028 && rms_out < 0.043);
+
+    // A 110 Hz sine stays a 110 Hz-ish drone: the analysis magnitudes must concentrate
+    // near bin 10 (110 / (44100/4096) ≈ 10.2).
+    for (int i = 0; i < 4096; i++) {
+        const float v = 0.4f * sinf(2.0f * 3.14159265f * 110.0f * i / 44100.0f);
+        in[2 * i] = v; in[2 * i + 1] = v;
+    }
+    for (int block = 0; block < 40; block++) {
+        ps_feed(ps, in, 4096);
+        for (;;) {
+            if (ps_input_needed(ps)) break;
+            if (!ps_step(ps, out)) break;
+        }
+    }
+    double near = 0, far = 0;
+    const int bins = ps_bins(ps);
+    for (int k = 1; k < bins; k++) {
+        const float m = ps_mags(ps)[k];
+        if (k >= 8 && k <= 13) near += m * m; else far += m * m;
+    }
+    CHECK("the drone's energy concentrates near 110 Hz",
+          near > 4.0 * far / (bins - 7));
+    ps_free(ps);
+}
+
 int main(void)
 {
     test_ring();
@@ -288,6 +353,7 @@ int main(void)
     if (fft_init(4096) != 0) return 1;  // test_fft leaves the tables deinitialised; the ps suites need them live
     test_features();
     test_ps_rate();
+    test_ps_energy();
     printf("dsp units: %d passed, %d failed\n", pass, fail);
     return fail != 0;
 }

@@ -2134,7 +2134,7 @@ git commit -m "dsp: paulstretch core structure + input accounting (rate-tested),
 **Interfaces:**
 - Produces: `int ps_bins(const ps_t *ps)` (n/2+1), `const float *ps_mags(const ps_t *ps)` (channel 0's newest analysis frame, bin 0 = DC, bin n/2 = Nyquist — the layout `feat_extract` consumes; NULL before the first analysis), `float ps_bin_hz(const ps_t *ps)` (uses `ps_cfg_t.sample_rate`).
 
-- [ ] **Step 1: Write the failing tests** (append; add `test_ps_energy();` to `main()`):
+- [x] **Step 1: Write the failing tests** (append; add `test_ps_energy();` to `main()`):
 
 ```c
 static void test_ps_energy(void)
@@ -2196,9 +2196,9 @@ static void test_ps_energy(void)
 }
 ```
 
-- [ ] **Step 2: Run to verify failure** (the stub emits silence; the level test fails).
+- [x] **Step 2: Run to verify failure** (the stub emits silence; the level test fails).
 
-- [ ] **Step 3: Replace the stub in `ps_step` with the real DSP.** The analysis block (inside `if (ch->d == 0 && !ps->frozen)`, replacing the `Task 10 replaces this stub` comment):
+- [x] **Step 3: Replace the stub in `ps_step` with the real DSP.** The analysis block (inside `if (ch->d == 0 && !ps->frozen)`, replacing the `Task 10 replaces this stub` comment):
 
 ```c
             // Analysis: the last n samples, windowed, FFT'd, magnitudes kept.
@@ -2221,7 +2221,7 @@ static void test_ps_energy(void)
             ch->d = ps->cfg.decim;
 ```
 
-- [ ] **Step 4: The synthesis block** — replacing the zero-fill stub (the `Task 10: magnitudes -> ...` comment line), after the analysis block:
+- [x] **Step 4: The synthesis block** — replacing the zero-fill stub (the `Task 10: magnitudes -> ...` comment line), after the analysis block:
 
 ```c
         // Synthesis: magnitudes (blended when decimating), random phases, IFFT,
@@ -2273,7 +2273,7 @@ static void test_ps_energy(void)
 
 then the existing accounting (`acc +=`, `d--`) stays as-is after the emit. Note the blend uses `ch->d` **before** the decrement, which the code order above already guarantees.
 
-- [ ] **Step 5: Add the accessors** to `ps.c` (+ declarations in `ps.h`):
+- [x] **Step 5: Add the accessors** to `ps.c` (+ declarations in `ps.h`):
 
 ```c
 int ps_bins(const ps_t *ps) { return ps->cfg.n / 2 + 1; }
@@ -2281,9 +2281,9 @@ const float *ps_mags(const ps_t *ps) { return ps->ch[0].mag_new; }
 float ps_bin_hz(const ps_t *ps) { return ps->cfg.sample_rate / ps->cfg.n; }
 ```
 
-- [ ] **Step 6: Run to green.** The level test's bounds are not loosened; a failure means the OLA constant or the window ordering is wrong — fix that.
+- [x] **Step 6: Run to green.** The level test's bounds are not loosened; a failure means the OLA constant or the window ordering is wrong — fix that.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add -A

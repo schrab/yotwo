@@ -73,6 +73,10 @@ ps_t *ps_new(const ps_cfg_t *cfg, const ps_alloc_t *mem)
             return NULL;
         }
         memset(ch->ola, 0, (size_t)cfg->n * sizeof(float));
+        // The first decim-1 blends read mag_old before the second analysis has
+        // written either buffer; malloc garbage magnitudes become huge samples.
+        memset(ch->mag_new, 0, bins * sizeof(float));
+        memset(ch->mag_old, 0, bins * sizeof(float));
         ch->d = 0;
         ch->acc = (float)cfg->n;   // the first analysis needs a full window
     }
@@ -98,7 +102,11 @@ void ps_free(ps_t *ps)
 
 int ps_hop(const ps_t *ps) { return ps->cfg.n / ps->cfg.k; }
 
-void ps_set_stretch(ps_t *ps, float s) { ps->stretch = s < 1.0f ? 1.0f : s; }
+int ps_bins(const ps_t *ps) { return ps->cfg.n / 2 + 1; }
+const float *ps_mags(const ps_t *ps) { return ps->ch[0].mag_new; }
+float ps_bin_hz(const ps_t *ps) { return ps->cfg.sample_rate / ps->cfg.n; }
+
+void ps_set_stretch(ps_t *ps, float s) { ps->stretch = (s >= 1.0f) ? s : 1.0f; }
 bool ps_is_frozen(const ps_t *ps) { return ps->frozen; }
 void ps_set_freeze(ps_t *ps, bool on) { ps->frozen = on; }
 
@@ -139,13 +147,70 @@ int ps_step(ps_t *ps, float *out)
         struct chan *ch = &ps->ch[c];
         if (ch->d == 0 && !ps->frozen) {
             if (ch->hist_w < n) return 0;   // only before the first fill
-            // Task 10 replaces this stub with the real analysis (window + FFT + mags).
+            // Analysis: the last n samples, windowed, FFT'd, magnitudes kept.
+            const int start = (ch->hist_pos - n + 2 * n) % (2 * n);
+            for (int i = 0; i < n; i++) {
+                ps->fftbuf[i] = ch->hist[(start + i) % (2 * n)] * ps->win[i];
+            }
+            fft_forward(ps->fftbuf, n);
+            // Rotate the magnitude buffers: the frame being computed takes the oldest
+            // buffer; the previous newest stays as the interpolation partner.
+            float *dst = ch->mag_old;
+            ch->mag_old = ch->mag_new;
+            ch->mag_new = dst;
+            ch->mag_new[0] = fabsf(ps->fftbuf[0]);       // DC
+            ch->mag_new[n / 2] = fabsf(ps->fftbuf[1]);   // Nyquist
+            for (int k = 1; k < n / 2; k++) {
+                ch->mag_new[k] = sqrtf(ps->fftbuf[2 * k] * ps->fftbuf[2 * k] +
+                                       ps->fftbuf[2 * k + 1] * ps->fftbuf[2 * k + 1]);
+            }
             ch->d = ps->cfg.decim;
         }
-        // Task 10: magnitudes -> phases -> IFFT -> window -> OLA. For now, silence.
-        for (int j = 0; j < hop; j++) {
-            out[(size_t)j * ps->nch + c] = 0.0f;
+        // Synthesis: magnitudes (blended when decimating), random phases, IFFT,
+        // window again, overlap-add, emit the hop.
+        const float *frame;
+        if (ch->mag_old == NULL || ps->frozen || ps->cfg.decim == 1) {
+            frame = ch->mag_new;
+        } else {
+            // Blend the two most recent frames as the newer one ages toward the next
+            // analysis. Phases are random anyway; nobody can hear the interpolation.
+            float w = (float)(ps->cfg.decim - ch->d) / (float)(ps->cfg.decim - 1);
+            if (w < 0) w = 0;
+            if (w > 1) w = 1;
+            for (int k = 0; k <= n / 2; k++) {
+                ch->mag_mix[k] = ch->mag_old[k] + (ch->mag_new[k] - ch->mag_old[k]) * w;
+            }
+            frame = ch->mag_mix;
         }
+        for (int k = 0; k <= n / 2; k++) {
+            const uint32_t r = rng_next(&ps->rng[c]);
+            const float m = frame[k];
+            if (k == 0) {
+                ps->fftbuf[0] = (r & 1) ? m : -m;          // DC: real, random sign
+            } else if (k == n / 2) {
+                ps->fftbuf[1] = (r & 1) ? m : -m;          // Nyquist: real, random sign
+            } else {
+                const int li = (r >> 1) & (PS_LUT - 1);
+                ps->fftbuf[2 * k] = m * ps->lut[2 * li];
+                ps->fftbuf[2 * k + 1] = m * ps->lut[2 * li + 1];
+            }
+        }
+        fft_inverse(ps->fftbuf, n);
+        // Window again, and normalise: Hann² summed over k hops is the constant 3k/8.
+        // (fft_inverse already divided by n, so the COLA constant alone gives unity.)
+        const float gain = 8.0f / (3.0f * ps->cfg.k);
+        for (int i = 0; i < n; i++) {
+            ps->fftbuf[i] *= ps->win[i] * ps->win[i] * gain;
+        }
+        for (int j = 0; j < n; j++) {
+            ch->ola[(ch->ola_head + j) % n] += ps->fftbuf[j];
+        }
+        for (int j = 0; j < hop; j++) {
+            const int idx = (ch->ola_head + j) % n;
+            out[(size_t)j * ps->nch + c] = ch->ola[idx];
+            ch->ola[idx] = 0;
+        }
+        ch->ola_head = (ch->ola_head + hop) % n;
         if (!ps->frozen) {
             ch->acc += (float)n / ((float)ps->cfg.k * ps->stretch);
             if (ch->d > 0) ch->d--;

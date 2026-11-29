@@ -16,7 +16,7 @@ typedef struct {
 
 typedef struct {
     void *(*alloc)(size_t bytes);      // big buffers (history, OLA, mags): PSRAM on target
-    void (*release)(void *p);
+    void (*release)(void *p);          // must be a no-op for NULL
 } ps_alloc_t;
 
 typedef struct ps_t ps_t;
@@ -30,3 +30,11 @@ bool ps_is_frozen(const ps_t *ps);
 void ps_set_freeze(ps_t *ps, bool on);
 int ps_step(ps_t *ps, float *out);      // writes hop × channels floats; returns hop, or 0 if hungry
 int ps_hop(const ps_t *ps);
+
+// Magnitudes of channel 0's newest analysis frame: n/2+1 bins, bin 0 = DC, bin
+// n/2 = Nyquist, bin k = the k-th bin. NOT fft.h's packed half-spectrum —
+// unpacking that for feat_extract is the viz plan's job. The buffer is valid
+// memory from ps_new but holds no analysed frame until the first ps_step.
+int ps_bins(const ps_t *ps);            // n/2 + 1
+const float *ps_mags(const ps_t *ps);   // see above; read-only
+float ps_bin_hz(const ps_t *ps);        // one bin's width in Hz, from ps_cfg_t.sample_rate
