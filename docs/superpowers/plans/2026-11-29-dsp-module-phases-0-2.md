@@ -1670,7 +1670,7 @@ static void feed_loop(void *arg)
         return;
     }
     ESP_LOGI(TAG, "%d Hz x %d ch, %ld bytes of data", wi.rate, wi.channels, wi.data_len);
-    fseek(f, wi.data_off, SEEK_SET);
+    fseek(f, wi.data_off + 8, SEEK_SET);  // R20: data_off is the chunk header; +8 lands on pcm
 
     s_ring = ring_new(RING_FRAMES, 4, dsp_malloc_psram);
     if (!s_ring) {
@@ -1694,7 +1694,7 @@ static void feed_loop(void *arg)
         }
         if (ferror(f)) ESP_LOGW(TAG, "read error, looping anyway");
         clearerr(f);
-        fseek(f, wi.data_off, SEEK_SET);
+        fseek(f, wi.data_off + 8, SEEK_SET);  // R20
     }
 }
 
