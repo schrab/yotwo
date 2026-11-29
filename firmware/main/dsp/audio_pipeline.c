@@ -23,11 +23,11 @@ static const char *TAG = "audio";
 // the hot state fully internal the steps run ~2-3 ms, so the cushion is ample.
 // Also frees heap for the engine's ~129 KB internal ask (pre-authorised lever).
 #define OUT_FRAMES 1024            // float stereo; ~23 ms
-#define BLOCK 256                  // frames per i2s_channel_write: 4x fewer driver-lock takes
-                                   // than the original 64 (whose DMA-level sliver pattern is the
-                                   // R65 crackle suspect), sized so the +2.3 KB of conversion
-                                   // buffers fits against the 4 KB hopbuf freed above — net +1.8 KB
-                                   // of engine headroom versus the last working build
+#define BLOCK 512                  // frames per i2s_channel_write: one full engine hop per
+                                   // driver-lock take (43 writes/s). R65's listening test: 64 ->
+                                   // 256 audibly reduced the low-stretch crackle, so the write
+                                   // cadence is the live lever; 512 is funded by hopbuf's freed
+                                   // 4 KB plus PS_LUT halved to 512 (+768 B net headroom).
 #define HIGH_WATER (OUT_FRAMES / 2)
 
 static ring_t *s_out;              // engine → I2S, float stereo, internal RAM

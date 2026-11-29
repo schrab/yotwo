@@ -20,7 +20,8 @@
 
 // Phase look-up entries. 1024, not more: the phases are random anyway, so
 // 2π/1024 ≈ 0.35° quantisation is inaudible — half the table for free.
-#define PS_LUT 1024
+#define PS_LUT 512   // random phases: 2*pi/512 ~ 0.7 deg quantisation, inaudible (R36's
+                     // 1024->512 step halves the internal ask to fund BLOCK 512 writes)
 
 struct ps_t {
     ps_cfg_t cfg;
