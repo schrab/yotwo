@@ -7,7 +7,7 @@
 
 typedef struct {
     int rate, channels, bits;
-    long data_off;   // byte offset of the data chunk in the file
+    long data_off;   // byte offset of the data chunk's id; the pcm payload starts 8 bytes in
     long data_len;   // its declared length
 } wav_info_t;
 
