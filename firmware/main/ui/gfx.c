@@ -107,8 +107,8 @@ void gfx_text_centered(const char *s, int y, gfx_color_t c)
 void gfx_flush(void)
 {
 #if GFX_ROTATE_CCW
-    // 90° CCW: new(x, y) = old(15-y, x) — the input's top-right lands at the
-    // output's top-left. One static copy, composed per flush.
+    // new(col,row) = old(15-row, col): the framebuffer's top-right lands
+    // top-left — 90° CCW on the mounted matrix. One static copy, per flush.
     static display_px_t rot[DISPLAY_H][DISPLAY_W];
     for (int y = 0; y < DISPLAY_H; y++) {
         for (int x = 0; x < DISPLAY_W; x++) {

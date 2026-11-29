@@ -21,6 +21,7 @@ static ring_t *s_ring;
 // The track table (R56): every /sdcard/dsp/*.wav found at boot, capped at 16.
 #define TRACK_MAX 16
 static char *s_tracks[TRACK_MAX];
+static bool s_unplayable[TRACK_MAX];   // tracks whose open refused: never retried
 static int s_track_count;
 static volatile int s_selected;   // the UI writes it, the feed loop reads it
 
@@ -46,9 +47,12 @@ static char *strdup_psram(const char *s)
 }
 
 // Opens a track and parses its header. NULL on any failure (the file is closed);
-// on success the caller seeks to wi->data_off + 8.
-static FILE *track_open(const char *path, wav_info_t *wi)
+// on success the caller seeks to out->data_off + 8.
+static FILE *track_open(const char *path, wav_info_t *out)
 {
+    // parse into a local: wav_parse memsets *out, and a refusal must not
+    // clobber the caller's live info (F1) — the zero propagation stops here
+    wav_info_t tmp;
     // Header: one 64 KB read covers fmt plus any LIST junk before data in real files.
     uint8_t *hdr = dsp_malloc_psram(65536);
     FILE *f = fopen(path, "rb");
@@ -59,20 +63,21 @@ static FILE *track_open(const char *path, wav_info_t *wi)
         return NULL;
     }
     const size_t got = fread(hdr, 1, 65536, f);
-    const int err = wav_parse(hdr, got, wi);
+    const int err = wav_parse(hdr, got, &tmp);
     dsp_free(hdr);
     if (err != WAV_OK) {
         ESP_LOGE(TAG, "%s: not playable (%d)", path, err);
         fclose(f);
         return NULL;
     }
-    if (wi->rate != 44100) ESP_LOGW(TAG, "%d Hz: plays at the wrong speed (output clock is fixed at 44100)", wi->rate);
+    if (tmp.rate != 44100) ESP_LOGW(TAG, "%d Hz: plays at the wrong speed (output clock is fixed at 44100)", tmp.rate);
     // a >2 GB declared data size wraps negative on the 32-bit target
-    if (wi->data_len <= 0) {
-        ESP_LOGE(TAG, "%s: not playable (data length %ld)", path, wi->data_len);
+    if (tmp.data_len <= 0) {
+        ESP_LOGE(TAG, "%s: not playable (data length %ld)", path, tmp.data_len);
         fclose(f);
         return NULL;
     }
+    *out = tmp;
     return f;
 }
 
@@ -122,16 +127,19 @@ static void feed_loop(void *arg)
         for (;;) {
             if (s_selected != cur) {   // the UI picked another track (R56): hot-swap
                 const int want = s_selected;
-                FILE *nf = track_open(s_tracks[want], &wi);
-                if (nf) {
-                    fclose(f);
-                    f = nf;
-                    cur = want;
-                    fseek(f, wi.data_off + 8, SEEK_SET);  // R20
-                    ESP_LOGI(TAG, "track -> %s", s_tracks[cur]);
-                } else {
-                    // refuse-and-stay: the ring and the old file keep flowing
-                    ESP_LOGE(TAG, "track %d refused, staying on %s", want, s_tracks[cur]);
+                if (!s_unplayable[want]) {   // refuse once: a retry every chunk storms the log and the SD
+                    FILE *nf = track_open(s_tracks[want], &wi);
+                    if (nf) {
+                        fclose(f);
+                        f = nf;
+                        cur = want;
+                        fseek(f, wi.data_off + 8, SEEK_SET);  // R20
+                        ESP_LOGI(TAG, "track -> %s", s_tracks[cur]);
+                    } else {
+                        // refuse-and-stay: the ring and the old file keep flowing
+                        s_unplayable[want] = true;
+                        ESP_LOGE(TAG, "track %d refused, staying on %s", want, s_tracks[cur]);
+                    }
                 }
             }
             // element size 2 for mono so the duplication loop sees each sample once;

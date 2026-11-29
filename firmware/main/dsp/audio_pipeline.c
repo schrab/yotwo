@@ -106,7 +106,6 @@ static void pipeline_task(void *arg)
                     const ps_cfg_t cfg = { .n = wn, .k = 8, .decim = 4, .channels = 2, .sample_rate = FS };
                     if (fft_init(wn) == 0 && (ps = ps_new(&cfg, &mem)) != NULL) {
                         cur_n = wn;
-                        ESP_LOGI(TAG, "window -> %d (brief gap while the OLA refills)", wn);
                     } else {
                         // ps dangles between the ps_free above and the re-assignment
                         // below; that is safe only because nothing dereferences it in
@@ -120,9 +119,23 @@ static void pipeline_task(void *arg)
                             tone = true;
                             break;
                         }
-                        ESP_LOGI(TAG, "window stays %d", cur_n);
                     }
                     ps_set_stretch(ps, stretch);
+                    // a fresh engine starts at defaults: re-apply the owner's tuned
+                    // spread/tone/frozen unconditionally — the seq-take counters
+                    // already match the latest seq, so a plain take would claim
+                    // "unchanged" and the tuned values would never re-apply (F2)
+                    bool reapplied;
+                    const float sp = runtime_take_spread(&reapplied);
+                    ps_set_spread(ps, sp);
+                    const float tn = runtime_take_tone(&reapplied);
+                    ps_set_tone(ps, tn);
+                    ps_set_freeze(ps, runtime_frozen());
+                    ESP_LOGI(TAG, "window %s %d, spread %d.%02d, tone %d.%02d%s (brief gap while the OLA refills)",
+                             cur_n == wn ? "->" : "stays", cur_n,
+                             (int)sp, (int)(sp * 100.0f + 0.5f) % 100,
+                             (int)tn, (int)(tn * 100.0f + 0.5f) % 100,
+                             ps_is_frozen(ps) ? ", frozen" : "");
                 }
                 if (runtime_take_freeze()) ps_set_freeze(ps, !ps_is_frozen(ps));
                 // spread/tone apply only when the knobs moved them (seq-compare):
@@ -169,8 +182,11 @@ static void pipeline_task(void *arg)
         }
         for (int i = 0; i < BLOCK * 2; i++) {
             float v = block[i] * 0.5f;   // spec gain staging: engines land at ±0.5, not ±1
-            if (v > 0.7f) v = 0.7f * tanhf(v / 0.7f);        // soft knee, spec's soft-clip
-            else if (v < -0.7f) v = -0.7f * tanhf(-v / 0.7f);
+            // soft clip applied unconditionally (F3, amending R38's branched knee):
+            // the branch jumped ~24% at ±0.7 (0.7 in, 0.7·tanh(1) ≈ 0.53 out);
+            // tanh everywhere is continuous, near-linear below the knee, asymptotic
+            // to ±0.7
+            v = 0.7f * tanhf(v / 0.7f);
             pcm[i] = (int16_t)(v * 32767.0f);
         }
         board_audio_write(pcm, sizeof(pcm));     // blocking: this is the clock
