@@ -121,6 +121,14 @@ static void input_task(void *arg)
         // diagnostics for the dead button path, trimmed after: the raw register
         // shows stuck/toggling/absent input lines at a 1 s cadence
         if (++polls % 50 == 0) ESP_LOGI(TAG, "iox raw %04x", in);
+        // diagnostics round 2 (R63): log every CHANGE of the raw register — live reads
+        // show the display's chip-select pulses here; if confirmed button presses print
+        // nothing, the pins are genuinely static and the problem is not the firmware
+        static uint16_t last_raw;
+        static bool raw_known;
+        if (!raw_known || in != last_raw) ESP_LOGI(TAG, "iox changed %04x", in);
+        last_raw = in;
+        raw_known = true;
         const bool l = !iox_bit(in, left.pin), r = !iox_bit(in, right.pin);
 
         // Both knobs down together is its own gesture and cancels their separate ones.
