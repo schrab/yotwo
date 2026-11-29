@@ -12,6 +12,7 @@ static int pass, fail;
 #include "fft.h"
 #include "features.h"
 #include "ps.h"
+#include "decor.h"
 #include <math.h>
 
 static void test_ring(void)
@@ -653,6 +654,45 @@ static void test_ps_golden(const char *dir)
     ps_free(ps);
 }
 
+static void test_decor(void)
+{
+    decor_t *d = decor_new(malloc);
+    CHECK("decor allocs", d != NULL);
+    static float mono[4096], l[4096], r[4096];
+    uint32_t s = 11;
+    double pl = 0, pr = 0;
+    int differs = 0;
+    for (int rep = 0; rep < 25; rep++) {
+        for (int i = 0; i < 4096; i++) {
+            s = s * 1664525u + 1013904223u;
+            mono[i] = (int32_t)s / 2147483648.0f * 0.3f;
+        }
+        decor_process(d, mono, l, r, 4096, 1.0f);
+        for (int i = 0; i < 4096; i++) {
+            pl += (double)l[i] * l[i]; pr += (double)r[i] * r[i];
+            if (fabsf(l[i] - r[i]) > 1e-4f) differs++;
+        }
+        for (int i = 0; i < 4096; i++) if (l[i] != l[i] || r[i] != r[i]) { differs = -1000000; }
+    }
+    CHECK("decorrelated channels differ", differs > 1000);
+    CHECK("decorrelation keeps the level (±1 dB)", fabs(10.0 * log10(pl / pr)) < 1.0);
+    CHECK("no NaN", differs > -100000);
+
+    // Width 0: identical channels, unity passthrough after the chains' short startup.
+    for (int i = 0; i < 4096; i++) mono[i] = 0;
+    decor_process(d, mono, l, r, 4096, 0.0f);
+    uint32_t s2 = 21;
+    int identical = 0;
+    for (int i = 0; i < 4096; i++) {
+        s2 = s2 * 1664525u + 1013904223u;
+        mono[i] = (int32_t)s2 / 2147483648.0f * 0.3f;
+    }
+    decor_process(d, mono, l, r, 4096, 0.0f);
+    for (int i = 0; i < 4096; i++) if (fabsf(l[i] - r[i]) < 1e-6f) identical++;
+    CHECK("width 0 is mono", identical == 4096);
+    decor_free(d);
+}
+
 int main(int argc, char **argv)
 {
     test_ring();
@@ -665,6 +705,7 @@ int main(int argc, char **argv)
     test_ps_energy();
     test_ps_params();
     test_ps_freeze_decim();
+    test_decor();
     test_ps_golden(argc > 1 ? argv[1] : "tools/tests/testdata");
     printf("dsp units: %d passed, %d failed\n", pass, fail);
     return fail != 0;

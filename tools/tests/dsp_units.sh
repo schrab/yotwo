@@ -9,5 +9,6 @@ cc -std=c11 -w -O1 -iquote firmware/main/dsp -o "$OUT" \
    tools/tests/dsp_test_main.c \
    firmware/main/dsp/mem.c firmware/main/dsp/ring.c firmware/main/dsp/wav.c \
    firmware/main/dsp/fft.c firmware/main/dsp/fft_host.c \
-   firmware/main/dsp/features.c firmware/main/dsp/ps.c -lm
+   firmware/main/dsp/features.c firmware/main/dsp/ps.c \
+   firmware/main/dsp/decor.c -lm
 "$OUT" "$(dirname "$0")/testdata"

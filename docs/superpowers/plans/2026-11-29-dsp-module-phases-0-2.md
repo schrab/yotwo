@@ -2936,7 +2936,7 @@ git commit -m "dsp: paulstretch live on hardware — knobs, freeze, slew, budget
 **Interfaces:**
 - Produces: `decor_t *decor_new(void *(*alloc)(size_t))` / `void decor_free(decor_t *)` / `void decor_process(decor_t *, const float *mono, float *out_l, float *out_r, int frames, float width)` — two Schroeder-style allpass chains (delays 75/128/137 frames and 101/163/190 frames at 44.1 kHz, feedback 0.7) on the same mono input; `width` 0 = L == R == mono, 1 = fully decorrelated.
 
-- [ ] **Step 1: Write the failing tests** (append; add `firmware/main/dsp/decor.c` to dsp_units.sh and `test_decor();` to `main()`):
+- [x] **Step 1: Write the failing tests** (append; add `firmware/main/dsp/decor.c` to dsp_units.sh and `test_decor();` to `main()`):
 
 ```c
 #include "decor.h"
@@ -2981,7 +2981,7 @@ static void test_decor(void)
 }
 ```
 
-- [ ] **Step 2: Implement `decor.h` / `decor.c`**
+- [x] **Step 2: Implement `decor.h` / `decor.c`**
 
 `decor.h`:
 
@@ -3058,7 +3058,7 @@ void decor_process(decor_t *d, const float *mono, float *out_l, float *out_r, in
 }
 ```
 
-- [ ] **Step 3: Target wiring** — in `audio_pipeline.c`:
+- [x] **Step 3: Target wiring** — in `audio_pipeline.c`:
 
 ```c
 #define PS_MONO 0   // the spec's fallback rung: flipped to 1 only if the soak says stereo
@@ -3067,7 +3067,7 @@ void decor_process(decor_t *d, const float *mono, float *out_l, float *out_r, in
 
 When 1: the engine config uses `.channels = 1`, `ps_step` output is mono frames, and a static `decor_t *s_decor` (created at task start) runs the hop through `decor_process` into the stereo out ring; when 0 the behaviour is exactly Task 14's. `decor_new` is called with `dsp_malloc_internal` (its state is a few hundred bytes of delay line, hot-path adjacent).
 
-- [ ] **Step 4: Green + build + commit**
+- [x] **Step 4: Green + build + commit**
 
 ```bash
 PATH="$HOME/bin:$PATH" tools/tests/dsp_units.sh

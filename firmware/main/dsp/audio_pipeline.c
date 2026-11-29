@@ -9,6 +9,7 @@
 #include "esp_cpu.h"
 #include "esp_heap_caps.h"
 #include "board.h"
+#include "decor.h"
 #include "fft.h"
 #include "file_task.h"
 #include "mem.h"
@@ -31,6 +32,18 @@ static const char *TAG = "audio";
                                    // failing-alloc boot log). Revisit only with freed memory
                                    // in hand.
 #define HIGH_WATER (OUT_FRAMES / 2)
+
+// the spec's fallback rung: flipped to 1 only if the soak says stereo does not
+// fit (Task 2's gate, or a failed Phase-2 soak). At 1 the engine runs one
+// channel and a decorrelator widens its hop at the output stage; at 0 the
+// behaviour is exactly Task 14's and none of the decor state below compiles in.
+#define PS_MONO 0
+#if PS_MONO
+static decor_t *s_decor;           // mono engine -> pseudo-stereo at the output stage
+static float decor_r[512];         // decor's right output for one hop: the largest
+                                   // runnable hop is k=8, n=4096 -> 512 mono frames
+                                   // (n=8192 engines cannot start, R36)
+#endif
 
 static ring_t *s_out;              // engine → I2S, float stereo, internal RAM
 static ring_t *s_in;               // file → engine, int16 stereo, PSRAM
@@ -81,11 +94,20 @@ static void pipeline_task(void *arg)
     int cur_n = 4096;   // the selftest left these tables live
     ps_t *ps = NULL;
     if (s_in) {
-        const ps_cfg_t cfg = { .n = cur_n, .k = 8, .decim = 4, .channels = 2, .sample_rate = FS };
+        const ps_cfg_t cfg = { .n = cur_n, .k = 8, .decim = 4, .channels = PS_MONO ? 1 : 2, .sample_rate = FS };
         ESP_LOGI(TAG, "internal free %u, psram free %u, largest internal %u",
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+#if PS_MONO
+        // the decorrelator is the mono engine's output stage: created before the
+        // engine so a decor failure falls to tone without holding an engine
+        // allocation. mono roughly halves the engine's internal ask, which funds
+        // the decor block many times over.
+        s_decor = decor_new(dsp_malloc_internal);
+        if (!s_decor) ESP_LOGE(TAG, "decorrelator did not start (memory?)");
+        else
+#endif
         ps = ps_new(&cfg, &mem);
         if (!ps) ESP_LOGE(TAG, "paulstretch did not start (memory?)");
     }
@@ -109,7 +131,7 @@ static void pipeline_task(void *arg)
                 if (wn && wn != cur_n) {
                     const int old_n = cur_n;
                     ps_free(ps);
-                    const ps_cfg_t cfg = { .n = wn, .k = 8, .decim = 4, .channels = 2, .sample_rate = FS };
+                    const ps_cfg_t cfg = { .n = wn, .k = 8, .decim = 4, .channels = PS_MONO ? 1 : 2, .sample_rate = FS };
                     if (fft_init(wn) == 0 && (ps = ps_new(&cfg, &mem)) != NULL) {
                         cur_n = wn;
                     } else {
@@ -120,7 +142,7 @@ static void pipeline_task(void *arg)
                         ESP_LOGE(TAG, "n%d rebuild refused, rolling back to n%d", wn, old_n);
                         cur_n = old_n;
                         if (fft_init(cur_n) != 0 ||
-                            (ps = ps_new(&(ps_cfg_t){ .n = cur_n, .k = 8, .decim = 4, .channels = 2, .sample_rate = FS }, &mem)) == NULL) {
+                            (ps = ps_new(&(ps_cfg_t){ .n = cur_n, .k = 8, .decim = 4, .channels = PS_MONO ? 1 : 2, .sample_rate = FS }, &mem)) == NULL) {
                             ESP_LOGE(TAG, "engine lost; tone until reboot");
                             tone = true;
                             break;
@@ -174,7 +196,14 @@ static void pipeline_task(void *arg)
                     const int want = need - fed < 1024 ? need - fed : 1024;
                     if (ring_count(s_in) < want) break;  // feeder behind: ride the ring
                     ring_read(s_in, raw, want);
+#if PS_MONO
+                    // the feeder doubles mono wavs to stereo before the ring; the
+                    // mono engine wants the average back, which restores the source
+                    for (int i = 0; i < want; i++)
+                        fbuf[i] = (raw[2 * i] + raw[2 * i + 1]) / 65536.0f;
+#else
                     for (int i = 0; i < want * 2; i++) fbuf[i] = raw[i] / 32768.0f;
+#endif
                     ps_feed(ps, fbuf, want);
                     fed += want;
                 }
@@ -192,7 +221,26 @@ static void pipeline_task(void *arg)
                 const uint32_t dt = esp_cpu_get_cycle_count() - t0;
                 if ((int)dt > s_cycles_max) s_cycles_max = (int)dt;
                 if ((int)dt > 2400000) vTaskDelay(1);   // a step overrunning ~10 ms yields core 1 for a tick — IDLE1 and the watchdog stay honest
+#if PS_MONO
+                if (hop) {
+                    // both allpass chains run the same mono hop, width 1 — the
+                    // fallback exists to decorrelate. the left output lands back
+                    // in hopbuf (each index is read before it is written) and the
+                    // pair interleaves through block in BLOCK slices, so no third
+                    // full-hop buffer is needed
+                    decor_process(s_decor, hopbuf, hopbuf, decor_r, hop, 1.0f);
+                    for (int done = 0; done < hop; done += BLOCK) {
+                        const int n = hop - done < BLOCK ? hop - done : BLOCK;
+                        for (int j = 0; j < n; j++) {
+                            block[2 * j] = hopbuf[done + j];
+                            block[2 * j + 1] = decor_r[done + j];
+                        }
+                        ring_write(s_out, block, n);
+                    }
+                } else break;
+#else
                 if (hop) ring_write(s_out, hopbuf, hop); else break;
+#endif
             }
         }
         if (ring_read(s_out, block, BLOCK) < BLOCK) {
