@@ -1,5 +1,5 @@
 #!/bin/sh
-# Desktop tests of the dsp/ core (ring, wav, fft, features, ps): plain C11, no ESP-IDF.
+# Desktop tests of the dsp/ core (ring, wav, fft, features, ps, decor): plain C11, no ESP-IDF.
 set -e
 cd "$(dirname "$0")/../.."
 OUT="${TMPDIR:-/tmp}/yotwo_dsp_units"

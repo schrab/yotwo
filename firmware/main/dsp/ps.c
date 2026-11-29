@@ -26,7 +26,9 @@
 struct ps_t {
     ps_cfg_t cfg;
     ps_alloc_t mem;
-    float *win;        // n floats, internal (multiplied at every analysis and synthesis)
+    float *win;        // n/2+1 floats, internal: the window's first half incl. the 1.0
+                       // midpoint; reads above the midpoint use w[n-i] = w[i] (R67,
+                       // half-store — the freed ~8 KB funds the driver's BLOCK 512)
     float *fftbuf;     // n floats, internal, shared by both channels
     float *lut;        // PS_LUT × 2 (cos, sin), internal
     float *tilt;       // n/2+1 bins, internal: the spread multiplier, 1.0 at the neutral 0.5
@@ -65,7 +67,10 @@ ps_t *ps_new(const ps_cfg_t *cfg, const ps_alloc_t *mem)
     ps->stretch = 1.0f;
     ps->spread = 0.5f;   // neutral: the tilt buffer below starts at unity
     ps->tone = 0.0f;
-    ps->win = dsp_malloc_internal((size_t)cfg->n * sizeof(float));
+    // half-stored: cos is even, so w[n-i] = w[i] for 1 <= i <= n-1; index 0 (no
+    // in-range mirror) and the midpoint i = n/2 (its own mirror) must sit in the
+    // stored half, hence n/2+1 floats
+    ps->win = dsp_malloc_internal((size_t)(cfg->n / 2 + 1) * sizeof(float));
     ps->fftbuf = dsp_malloc_internal((size_t)cfg->n * sizeof(float));
     ps->lut = dsp_malloc_internal((size_t)PS_LUT * 2 * sizeof(float));
     ps->tilt = dsp_malloc_internal((size_t)(cfg->n / 2 + 1) * sizeof(float));
@@ -74,7 +79,7 @@ ps_t *ps_new(const ps_cfg_t *cfg, const ps_alloc_t *mem)
     if (!ps->lut) PS_LOGE("lut alloc failed (internal)");
     if (!ps->tilt) PS_LOGE("tilt alloc failed (internal)");
     if (!ps->win || !ps->fftbuf || !ps->lut || !ps->tilt) { ps_free(ps); return NULL; }
-    for (int i = 0; i < cfg->n; i++) {
+    for (int i = 0; i <= cfg->n / 2; i++) {
         ps->win[i] = 0.5f - 0.5f * cosf(2.0f * 3.14159265f * i / cfg->n);
     }
     // double here on purpose: the LUT is filled once, its precision is forever
@@ -211,7 +216,8 @@ int ps_step(ps_t *ps, float *out)
             // Analysis: the last n samples, windowed, FFT'd, magnitudes kept.
             const int start = (ch->hist_pos - n + 2 * n) % (2 * n);
             for (int i = 0; i < n; i++) {
-                ps->fftbuf[i] = ch->hist[(start + i) % (2 * n)] * ps->win[i];
+                const int wi = i <= n / 2 ? i : n - i;   // w[n-i] = w[i] mirror
+                ps->fftbuf[i] = ch->hist[(start + i) % (2 * n)] * ps->win[wi];
             }
             fft_forward(ps->fftbuf, n);
             // Rotate the magnitude buffers: the frame being computed takes the oldest
@@ -286,7 +292,9 @@ int ps_step(ps_t *ps, float *out)
         // (fft_inverse already divided by n, so the COLA constant alone gives unity.)
         const float gain = 8.0f / (3.0f * ps->cfg.k);
         for (int i = 0; i < n; i++) {
-            ps->fftbuf[i] *= ps->win[i] * ps->win[i] * gain;
+            const int wi = i <= n / 2 ? i : n - i;   // w[n-i] = w[i] mirror
+            const float w = ps->win[wi];
+            ps->fftbuf[i] *= w * w * gain;
         }
         for (int j = 0; j < n; j++) {
             ch->ola[(ch->ola_head + j) % n] += ps->fftbuf[j];

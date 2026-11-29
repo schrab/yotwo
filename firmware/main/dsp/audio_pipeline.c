@@ -24,13 +24,12 @@ static const char *TAG = "audio";
 // the hot state fully internal the steps run ~2-3 ms, so the cushion is ample.
 // Also frees heap for the engine's ~129 KB internal ask (pre-authorised lever).
 #define OUT_FRAMES 1024            // float stereo; ~23 ms
-#define BLOCK 256                  // frames per i2s_channel_write. R65's listening ladder:
-                                   // 64 crackled, 256 audibly better. 512 (one full hop per
-                                   // write) failed the internal-RAM budget twice despite the
-                                   // arithmetic saying +768 B — the heap's largest-block
-                                   // layout, not the total, is the binding constraint (see the
-                                   // failing-alloc boot log). Revisit only with freed memory
-                                   // in hand.
+#define BLOCK 512                  // frames per i2s_channel_write: one full engine hop per
+                                   // driver-lock take. R65's listening ladder, final: 64
+                                   // crackled, 256 audibly better, 512 now affordable —
+                                   // funded by half-storing the engine's Hann window
+                                   // (w[n-i] = w[i], win holds n/2+1 floats: ~8 KB freed,
+                                   // +3 KB of it spent here on block + pcm)
 #define HIGH_WATER (OUT_FRAMES / 2)
 
 // the spec's fallback rung: flipped to 1 only if the soak says stereo does not
