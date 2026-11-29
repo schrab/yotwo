@@ -26,6 +26,8 @@ void ps_free(ps_t *ps);
 int ps_input_needed(const ps_t *ps);    // frames to feed before the next step can run (0 = ready)
 void ps_feed(ps_t *ps, const float *in, int frames);        // interleaved, `channels` floats per frame
 void ps_set_stretch(ps_t *ps, float s); // >= 1
+void ps_set_spread(ps_t *ps, float v);  // 0..1, 0.5 neutral
+void ps_set_tone(ps_t *ps, float v);    // 0..1
 bool ps_is_frozen(const ps_t *ps);
 void ps_set_freeze(ps_t *ps, bool on);
 int ps_step(ps_t *ps, float *out);      // writes hop × channels floats; returns hop, or 0 if hungry

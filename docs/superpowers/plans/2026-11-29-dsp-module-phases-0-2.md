@@ -2305,7 +2305,7 @@ void ps_set_spread(ps_t *ps, float v);   // 0..1, 0.5 neutral
 void ps_set_tone(ps_t *ps, float v);     // 0..1
 ```
 
-- [ ] **Step 1: Write the failing tests** (append; add calls to `main()`):
+- [x] **Step 1: Write the failing tests** (append; add calls to `main()`):
 
 ```c
 static void test_ps_params(void)
@@ -2371,7 +2371,7 @@ static void test_ps_params(void)
 
 (These tests use the shared `fft_init(4096)` tables already live in `main()`.)
 
-- [ ] **Step 2: Implement.** `ps_new` gains one shared `tilt` buffer and, per channel, a `frame_work` bins buffer (replace the per-channel `tilt` mentioned nowhere in Task 9's struct — add `float *tilt;` to `struct ps_t` (shared) and `float *frame_work;` to `struct chan`):
+- [x] **Step 2: Implement.** `ps_new` gains one shared `tilt` buffer and, per channel, a `frame_work` bins buffer (replace the per-channel `tilt` mentioned nowhere in Task 9's struct — add `float *tilt;` to `struct ps_t` (shared) and `float *frame_work;` to `struct chan`):
 
 ```c
     ps->tilt = ps->mem.alloc((size_t)(cfg->n / 2 + 1) * sizeof(float));
@@ -2423,7 +2423,7 @@ In the synthesis path, between the frame selection and the phase loop:
 
 and the phase loop reads `ch->frame_work[k]` instead of `frame[k]`.
 
-- [ ] **Step 3: Run to green**, commit:
+- [x] **Step 3: Run to green**, commit:
 
 ```bash
 PATH="$HOME/bin:$PATH" tools/tests/dsp_units.sh

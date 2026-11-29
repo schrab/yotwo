@@ -344,6 +344,95 @@ static void test_ps_energy(void)
     ps_free(ps);
 }
 
+// Task 11: spread (spectral tilt) and tone (magnitude floor) must act in the
+// synthesis path: a high spread tilts emitted energy downward, the tone floor
+// lifts quiet bins on real material, and silence stays silent at any tone
+// (the floor is mean-relative, so it can never speak over true silence).
+static void test_ps_params(void)
+{
+    const ps_cfg_t cfg = { .n = 4096, .k = 8, .decim = 1, .channels = 2, .sample_rate = 44100 };
+    const ps_alloc_t mem = { .alloc = malloc, .release = free };
+    static float in[4096 * 2], out[512 * 2];
+
+    // Broadband input; a high spread must tilt energy downward relative to a low one.
+    uint32_t s = 5;
+    for (int i = 0; i < 4096; i++) {
+        s = s * 1664525u + 1013904223u;
+        const float v = (int32_t)s / 2147483648.0f * 0.3f;
+        in[2 * i] = v; in[2 * i + 1] = v;
+    }
+    double ratio[2];   // low-band / high-band energy of the emitted audio, per setting
+    for (int variant = 0; variant < 2; variant++) {
+        ps_t *ps = ps_new(&cfg, &mem);
+        ps_set_stretch(ps, 8);
+        ps_set_spread(ps, variant == 0 ? 0.9f : 0.1f);
+        // Accumulate one window of steady-state output, then FFT it.
+        static float acc[4096];
+        long filled = 0;
+        while (filled < 4096) {
+            if (ps_input_needed(ps)) { ps_feed(ps, in, 4096); continue; }
+            const int hop = ps_step(ps, out);
+            if (!hop) break;
+            for (int j = 0; j < hop && filled < 4096; j++) acc[filled++] = out[2 * j];
+        }
+        fft_forward(acc, 4096);
+        double lo = 0, hi = 0;
+        for (int k = 2; k < 40; k++) lo += acc[2 * k] * acc[2 * k] + acc[2 * k + 1] * acc[2 * k + 1];
+        for (int k = 500; k < 2047; k++) hi += acc[2 * k] * acc[2 * k] + acc[2 * k + 1] * acc[2 * k + 1];
+        ratio[variant] = lo / (hi + 1e-30);
+        ps_free(ps);
+    }
+    printf("ps params: spread ratio[0] = %g, ratio[1] = %g\n", ratio[0], ratio[1]);
+    CHECK("spread 0.9 tilts low harder than 0.1", ratio[0] > 4.0 * ratio[1]);
+
+    // Tone on silence: both settings must stay silent — the floor is tone × mean,
+    // and silence's mean is zero, so there is nothing to lift.
+    static float zeros[4096 * 2];
+    memset(zeros, 0, sizeof(zeros));
+    double silent_tone = -1, silent_plain = -1;
+    for (int variant = 0; variant < 2; variant++) {
+        ps_t *ps = ps_new(&cfg, &mem);
+        ps_set_stretch(ps, 8);
+        ps_set_tone(ps, variant == 0 ? 0.5f : 0.0f);
+        long produced = 0;
+        double p = 0;
+        while (produced < 64 * 512) {
+            if (ps_input_needed(ps)) { ps_feed(ps, zeros, 4096); continue; }
+            const int hop = ps_step(ps, out);
+            if (!hop) break;
+            for (int j = 0; j < hop * 2; j++) p += (double)out[j] * out[j];
+            produced += hop;
+        }
+        if (variant == 0) silent_tone = p / produced; else silent_plain = p / produced;
+        ps_free(ps);
+    }
+    CHECK("tone 0 keeps silence silent", silent_plain < 1e-12);
+    CHECK("tone 0.5 keeps silence silent too (mean-relative floor)", silent_tone < 1e-12);
+
+    // Tone on real material: the same broadband block through two engines, one with
+    // tone 0 and one with tone 0.5, same stretch and identical input — the floor
+    // lifts the below-mean bins, so the tone=0.5 engine's output must be louder.
+    double with_tone = 0, without = 0;
+    for (int variant = 0; variant < 2; variant++) {
+        ps_t *ps = ps_new(&cfg, &mem);
+        ps_set_stretch(ps, 8);
+        ps_set_tone(ps, variant == 0 ? 0.5f : 0.0f);
+        long produced = 0;
+        double p = 0;
+        while (produced < 64 * 512) {
+            if (ps_input_needed(ps)) { ps_feed(ps, in, 4096); continue; }
+            const int hop = ps_step(ps, out);
+            if (!hop) break;
+            for (int j = 0; j < hop * 2; j++) p += (double)out[j] * out[j];
+            produced += hop;
+        }
+        if (variant == 0) with_tone = p / produced; else without = p / produced;
+        ps_free(ps);
+    }
+    printf("ps params: tone broadband power = %g (tone 0) vs %g (tone 0.5)\n", without, with_tone);
+    CHECK("tone 0.5 lifts the output above tone 0 on real material", with_tone > without);
+}
+
 int main(void)
 {
     test_ring();
@@ -354,6 +443,7 @@ int main(void)
     test_features();
     test_ps_rate();
     test_ps_energy();
+    test_ps_params();
     printf("dsp units: %d passed, %d failed\n", pass, fail);
     return fail != 0;
 }

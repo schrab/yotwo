@@ -16,6 +16,7 @@ struct ps_t {
     float *win;        // n floats, internal (multiplied at every analysis and synthesis)
     float *fftbuf;     // n floats, internal, shared by both channels
     float *lut;        // PS_LUT × 2 (cos, sin), internal
+    float *tilt;       // n/2+1 bins (mem): the spread multiplier, 1.0 at the neutral 0.5
     uint32_t rng[2];   // xorshift state per channel
     struct chan {
         float *hist;   // 2n floats ring (mem): holds the overlapping analysis windows
@@ -23,12 +24,15 @@ struct ps_t {
         int hist_pos;  // write index (frames)
         float *ola;    // n floats ring (mem)
         int ola_head;  // next sample to emit
-        float *mag_new, *mag_old, *mag_mix;   // n/2+1 bins each (mem); NULL until analysed
+        float *mag_new, *mag_old, *mag_mix;   // n/2+1 bins each (mem); zeroed until analysed
+        float *frame_work;   // n/2+1 bins (mem): tilt+floor scratch for the phase loop
         int d;         // hops left before the next analysis
         float acc;     // input frames owed until the next analysis
     } ch[2];
     int nch;
     float stretch;
+    float spread;      // 0..1, 0.5 neutral
+    float tone;        // 0..1: magnitude floor as a fraction of the frame mean
     bool frozen;
 };
 
@@ -45,10 +49,13 @@ ps_t *ps_new(const ps_cfg_t *cfg, const ps_alloc_t *mem)
     ps->mem = *mem;
     ps->nch = cfg->channels;
     ps->stretch = 1.0f;
+    ps->spread = 0.5f;   // neutral: the tilt buffer below starts at unity
+    ps->tone = 0.0f;
     ps->win = dsp_malloc_internal((size_t)cfg->n * sizeof(float));
     ps->fftbuf = dsp_malloc_internal((size_t)cfg->n * sizeof(float));
     ps->lut = dsp_malloc_internal((size_t)PS_LUT * 2 * sizeof(float));
-    if (!ps->win || !ps->fftbuf || !ps->lut) { ps_free(ps); return NULL; }
+    ps->tilt = ps->mem.alloc((size_t)(cfg->n / 2 + 1) * sizeof(float));
+    if (!ps->win || !ps->fftbuf || !ps->lut || !ps->tilt) { ps_free(ps); return NULL; }
     for (int i = 0; i < cfg->n; i++) {
         ps->win[i] = 0.5f - 0.5f * cosf(2.0f * 3.14159265f * i / cfg->n);
     }
@@ -58,6 +65,7 @@ ps_t *ps_new(const ps_cfg_t *cfg, const ps_alloc_t *mem)
         ps->lut[2 * i] = (float)cos(a);
         ps->lut[2 * i + 1] = (float)sin(a);
     }
+    for (int i = 0; i <= cfg->n / 2; i++) ps->tilt[i] = 1.0f;   // 0.5 = neutral
     ps->rng[0] = 0x9e3779b9u;
     ps->rng[1] = 0xdeadbeefu;
     const size_t bins = cfg->n / 2 + 1;
@@ -68,7 +76,9 @@ ps_t *ps_new(const ps_cfg_t *cfg, const ps_alloc_t *mem)
         ch->mag_new = ps->mem.alloc(bins * sizeof(float));
         ch->mag_old = ps->mem.alloc(bins * sizeof(float));
         ch->mag_mix = ps->mem.alloc(bins * sizeof(float));
-        if (!ch->hist || !ch->ola || !ch->mag_new || !ch->mag_old || !ch->mag_mix) {
+        ch->frame_work = ps->mem.alloc(bins * sizeof(float));
+        if (!ch->hist || !ch->ola || !ch->mag_new || !ch->mag_old || !ch->mag_mix ||
+            !ch->frame_work) {
             ps_free(ps);
             return NULL;
         }
@@ -92,10 +102,12 @@ void ps_free(ps_t *ps)
         ps->mem.release(ps->ch[c].mag_new);
         ps->mem.release(ps->ch[c].mag_old);
         ps->mem.release(ps->ch[c].mag_mix);
+        ps->mem.release(ps->ch[c].frame_work);
     }
     dsp_free(ps->win);
     dsp_free(ps->fftbuf);
     dsp_free(ps->lut);
+    ps->mem.release(ps->tilt);
     // The FFT tables are the caller's: many engines share one size.
     free(ps);
 }
@@ -107,6 +119,28 @@ const float *ps_mags(const ps_t *ps) { return ps->ch[0].mag_new; }
 float ps_bin_hz(const ps_t *ps) { return ps->cfg.sample_rate / ps->cfg.n; }
 
 void ps_set_stretch(ps_t *ps, float s) { ps->stretch = (s >= 1.0f) ? s : 1.0f; }
+
+void ps_set_spread(ps_t *ps, float v)
+{
+    if (v < 0) v = 0;
+    if (v > 1) v = 1;
+    ps->spread = v;
+    // One-pole tilt: ±18 dB across the analysis band, 0.5 = flat. Inverted on
+    // purpose (R4): high spread is the classic paulstretch smear, which wants
+    // energy pulled downward — so v > 0.5 attenuates the highs, not the lows.
+    const float tilt_db = (0.5f - v) * 36.0f;
+    for (int k = 0; k <= ps->cfg.n / 2; k++) {
+        ps->tilt[k] = powf(10.0f, tilt_db * (float)k / (ps->cfg.n / 2) / 20.0f);
+    }
+}
+
+void ps_set_tone(ps_t *ps, float v)
+{
+    if (v < 0) v = 0;
+    if (v > 1) v = 1;
+    ps->tone = v;
+}
+
 bool ps_is_frozen(const ps_t *ps) { return ps->frozen; }
 void ps_set_freeze(ps_t *ps, bool on) { ps->frozen = on; }
 
@@ -182,9 +216,19 @@ int ps_step(ps_t *ps, float *out)
             }
             frame = ch->mag_mix;
         }
+        // Spectral tilt and the tone floor, into scratch (frame may be the read-only mix).
+        float mean = 0;
+        for (int k = 0; k <= n / 2; k++) mean += frame[k] * ps->tilt[k];
+        mean /= (float)(n / 2 + 1);
+        const float floor_mag = ps->tone * mean;
+        for (int k = 0; k <= n / 2; k++) {
+            float m = frame[k] * ps->tilt[k];
+            if (m < floor_mag) m = floor_mag;
+            ch->frame_work[k] = m;
+        }
         for (int k = 0; k <= n / 2; k++) {
             const uint32_t r = rng_next(&ps->rng[c]);
-            const float m = frame[k];
+            const float m = ch->frame_work[k];
             if (k == 0) {
                 ps->fftbuf[0] = (r & 1) ? m : -m;          // DC: real, random sign
             } else if (k == n / 2) {
