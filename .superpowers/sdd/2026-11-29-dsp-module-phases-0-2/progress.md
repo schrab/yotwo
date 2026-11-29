@@ -297,3 +297,9 @@
   ears; 512 blocked by the internal-RAM largest-block constraint, ledgered for follow-up with the win half-storing
   lever), PS_LUT 512, hopbuf 1024 (+1.8 KB engine margin), descriptors 1024. Deferred minors: R40/R41/R62/R63
   diagnostics still in input.c/ui.c (marked "trimmed after"), s_unplayable forever, low-stretch smoothness.
+- R67 (owner ruling 2026-11-30): "I need stereo!" — PS_MONO is REJECTED as the crackle fix path; the mono mode
+  ships only as the plan's compiled-off fallback rung (Task 15 delivers it per the brief; default OFF). The
+  stereo-preserving crackle fix: win HALF-STORED (the Hann window is symmetric: n/2 floats, mirrored at read —
+  -8 KB internal) funding BLOCK 512 (+3 KB over BLOCK 256) — net +5 KB headroom, audio algorithm unchanged,
+  gated by Task 13's golden test (corr >= 0.9449). Boot-log capture after flash is standing practice (R65
+  lesson); the failing alloc to watch is frame_work (both tone failures named it).
