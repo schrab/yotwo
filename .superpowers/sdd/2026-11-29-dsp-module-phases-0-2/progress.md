@@ -37,6 +37,76 @@
 4. Task 15 per the plan (brief via the sdd task-brief script), then the whole-branch final review, then the finish skill.
 5. New SDD artifacts on a fresh clone: the workspace's .gitignore was REMOVED at handoff so the ledger stays tracked.
 
+## RESUMED (2026-11-30, new machine — omarchy Linux, /home/schrab/Projects/yotwo)
+- New machine, NOT the WSL/Windows pair: device on /dev/ttyUSB0 directly, esptool at ~/.local/bin/esptool,
+  python 3.12 via mise. The old COM11/Windows-crossing flow is obsolete here.
+- ESP-IDF v5.5.6 was NOT installed; all four toolchain components it needs ARE (~/.espressif: xtensa
+  esp-14.2.0_20260121, gdb 17.1_20260402, openocd 20260831, ulp 2.38_20240113). Cloned v5.5.6 to
+  ~/esp/v5.5.6/esp-idf + install.sh esp32 (background), matching R9 exactly.
+- Owner present, device in bootloader mode NOW. Owner report: right-encoder press does NOT cycle the
+  active parameter (only left-knob stretch works) — the R62 button-path diagnosis moment. Plan: build
+  927eb46, flash, capture serial while the owner presses right encoder, read the R62 diagnostics
+  (iox_read fail warnings vs raw-register pattern).
+- Task 14 re-review (6a7820a..927eb46) dispatched in parallel; verdict pending.
+- Task 14 re-review VERDICT: spec ✅; all three prior Importants verified FIXED; task quality **Needs fixes** —
+  one NEW Important: freeze double-apply race in the F2 restore (audio_pipeline.c:134 + 141, runtime.c:25-29:
+  rebuild-time runtime_frozen() already includes a coincident freeze edge, then runtime_take_freeze() consumes it
+  and toggles AGAIN → press lost, engine/mirror desync permanent; phantom presses during rotation make it realistic).
+  Fix round 1 dispatched. Minors deferred: stale "no timers" battery comment (ui.c:52-53, ride-along), s_unplayable
+  is forever (file_task.c:24/140 — retry budget would be kinder), soft-clip has no host test (coverage suggestion),
+  report-wording nit (s_read_fails is per-5 s-window, not running count).
+- Task 14: fix round 1/5 (1 addressed so far pending re-review — freeze edge consumed at rebuild restore;
+  commits 2ce8508..8bcb95d). Fix shape: restore block reads mirror → consumes edge → ps_set_freeze(frozen),
+  standalone toggle became the block's else if; rebuild+rollback share the restore; runtime.c untouched.
+  Build green (yotwo.bin 435296 B), host suite 77/77 green. Residual (implementer-documented): a press straddling
+  the back-to-back mirror-read/edge-consume pair can still be lost — inherent to xor-edge+mirror; airtight fix is
+  a monotonic press counter (runtime.h API change, deferred). Re-review of 2ce8508..8bcb95d dispatched
+  (scope note: FIX_BASE = 2ce8508, the handoff bookkeeping commit, not 927eb46 — the 927eb46..2ce8508 range is
+  thousands of ledger lines; the fix diff is what the loop scopes).
+- Task 14 fix round 1 re-review: **Approved** — both findings ADDRESSED (race walkthrough verified against
+  runtime.c semantics; rebuild/rollback converge control flow verified), no new breakage. Deferred minor:
+  instruction-scale straddle window remains (xor-edge+mirror inherent; monotonic press counter = the airtight
+  fix, runtime.h API change, deferred to viz plan note).
+- Task 14 code state: review-clean through **8bcb95d** (re-review of 6a7820a..927eb46 Approved after F1-F3
+  verified; fix round 1 F4+F5 in 8bcb95d Approved). Close-out now awaits only the DEFINITIVE SOAK on 8bcb95d
+  (10.5 min, X20, hands-off). This machine's build: firmware/build/yotwo.bin 435296 B (89% app partition free).
+- R63 (diag commit cabba4e, unflashed): on-change raw-register logging added to input.c ("iox changed %04x").
+  Diagnostic cadence findings before it: reads LIVE (tilt bit toggles; press bits seen low in dumps), dump
+  intervals 1.00-1.06 s = ~100% read success, idle fbff, rotation couples single-poll glitches into the push
+  lines (fbef during left-turn storm — R43's phenomenon recorded raw).
+- R64 (BUTTON ROOT CAUSE, proven by subagent trace 2026-11-30): input.c's R51 "real-time hold clock" re-latches
+  down_start every poll (`if (b->down_ms == 0) down_start = now; down_ms = (now - down_start) * TICK_MS` — the
+  latch poll writes 0 back, so down_ms ≡ 0 for the whole press by induction) → hold check (0≥700) never fires,
+  release debounce (0≥40) never fires → ALL button posts (knob press/hold, power press/hold) impossible since
+  commit 6a7820a. Turns survive (PCNT). Fix round 2 dispatched: accumulator (+= POLL_MS) for sentinel+debounce,
+  real-time `held` for the hold threshold — both clocks, matching R51's intent. Fix evidence: press3.log showed
+  left-push low ≥1.01 s and right-push low ≥2.03 s in consecutive dumps with zero posted events.
+- UI side traced clean by subagent: one queue (input.c:213 → main.c → ui.c:210), receive loop alive ("ui idle
+  5s" cadence), R_PRESS case body trivial, turn events already exercise the full receive→dispatch→draw→flush→
+  display_push path. UI ready the moment events post. NOTE: a processed right press leaves no log (draw
+  breadcrumbs only ≤6 or %50) — post-fix verification is via the visible matrix.
+- Flashed-image note: device runs the 8bcb95d build (03:14); build dir since rebuilt to cabba4e (03:38, R63
+  strings present). Boot log: old v5.5.2-dirty bootloader (original install) loads app from 0x10000 (ota_0).
+- Binary verification (subagent, 2026-11-30): the ELF compiles the C faithfully — the buggy re-latch pattern is
+  in the disassembly (0x400dd880 bnez-skip, 0x400dd899 addx4 ×10 recompute), HOLD_MS 700 / debounce 40 /
+  POWER_HOLD 1500 as literals, HZ=100 (portTICK_PERIOD_MS=10), LOG level 3, enum/names[] consistent. Flashed
+  image = 8bcb95d proven (cabba4e's "iox changed" would log on first successful read; never seen).
+- Task 14 fix round 2/5 (R64): commit 9c57f1f — both down branches (knobs+power): down_ms += POLL_MS
+  (sentinel moves off zero, latches once, debounce = poll accumulator) + real-time `held` for the hold threshold.
+  Build green, host suite 77/77. Re-review **Approved** (all five press simulations pass; minor: on-change diag
+  log can hit ~50 lines/s during draws — temporary, trimmed after). Flash + owner button test next.
+- OWNER-VERIFIED (2026-11-30): buttons all work after flashing 9c57f1f (right presses cycle params, power press
+  battery overlay, 12 presses + 2 power presses posted in the capture, every press produced a draw).
+- R65 (crackle, in progress): owner reports crackling at 1x/2x/5x/8x (clean at 16-20x since the R57 soak). NOT
+  volume clipping (owner; digital path bounded ±0.43 anyway), NOT battery (owner swapped it), underruns 0, no SD
+  errors, gain staging correct (audio_pipeline.c:194-199). Owner pointed at **DMA/I2S**. Found: BLOCK 64 (1.45 ms
+  slivers, 682 driver-lock takes/s) into dma_frame_num=1023 odd descriptors — every descriptor boundary mid-block,
+  periodic sample-level clicks invisible to the software underrun counter and masked by smeared high-stretch
+  texture; transient-rich low stretch exposes them. Experiment committed (91e0826): dma_frame_num 1023→1024 +
+  BLOCK 64→512 (one engine hop). Flashed to the bootloader-mode device (owner AFK; verdict by ears on return).
+  If crackle persists: next levers = auto_clear behavior, descriptor count, and the 10 s capture during active
+  crackle to re-measure.
+
 ## Rulings
 - R1 (Task 3): Delete tools/tests/ui_units.c and drop the ui_units compile line from the rewritten run_all.sh — it tests ui_core.c, which Task 3 deletes. Cost if wrong: compile break (loud, reversible).
 - R2 (Task 8): Feeder write loop must advance by what ring_write accepted (track `written`, offset chunk pointer, delay only when w==0). Cost if wrong: none — strictly more correct; if the partial-write case never fires, behaviour identical.

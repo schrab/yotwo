@@ -728,3 +728,131 @@ restore, continuous soft-clip` (file_task.c, audio_pipeline.c, gfx.c;
 
 - Controller re-reviews the fix diff 8bd53c3..927eb46 (which also covers the
   previously unreviewed R61/R62), then flashes with the owner.
+
+## Fix round 1 (freeze double-apply + stale comment)
+
+Commit `8bcb95d` — `dsp: review fixes — freeze edge consumed at rebuild restore, battery comment` (audio_pipeline.c +14/−2 net with ui.c: 2 files, +14/−4).
+
+1. **Important — freeze double-apply race (audio_pipeline.c).** The rebuild/rollback
+   restore is now the sole freeze writer when a rebuild happened, and the pending
+   edge is consumed without re-applying:
+   `const bool frozen = runtime_frozen(); runtime_take_freeze(); ps_set_freeze(ps, frozen);`
+   inside the `if (wn && wn != cur_n)` block, and the old standalone
+   `if (runtime_take_freeze()) ps_set_freeze(ps, !ps_is_frozen(ps));` became the
+   block's `else if`. Why this shape:
+   - A press and a window request latched in one audio-loop period: the mirror
+     already includes the press when the restore reads it, so the fresh engine
+     gets the pressed state from the restore and the latched edge is discarded —
+     applied exactly once, engine == mirror. Previously the restore applied it
+     and the standalone take toggled the fresh engine a second time, leaving the
+     engine unfrozen with the mirror frozen, permanently inverted (each later
+     press toggles engine-from-engine, mirror-from-mirror; every later rebuild
+     restored the wrong state).
+   - The restore sits at the converge point of the rebuild and rollback paths
+     (both reach it with a valid `ps`; the rollback-failure path breaks to tone
+     first), so both paths behave identically as required.
+   - The `else if` keeps the toggle for iterations with no rebuild (no window
+     request, or a same-size request) — no restore happened there, so the edge
+     must still apply. A press landing after the rebuild block's consume is
+     toggled by the next iteration's `else if`, landing engine == mirror again.
+   - Mirror read and edge consume sit back-to-back with no call between: a press
+     straddling those two instructions would be lost — the xor edge + mirror
+     scheme cannot shrink that window further, and it is orders of magnitude
+     narrower than the old hole (which spanned the whole ESP_LOGI call). The
+     airtight alternative (monotonic press counter, engine state = counter parity)
+     would be a runtime.h API change beyond this round's scope; noted for the
+     ledger if it ever matters.
+   - spread/tone left untouched per the review: their unconditional rebuild takes
+     re-sync the seq counters, so the follow-up seq-diff takes are no-ops (and a
+     genuinely new set between the two applies exactly once).
+   - runtime.c unchanged: the mirror stays authoritative (F4's model preserved).
+2. **Minor — stale battery comment (ui.c draw()).** "no timers, it persists until
+   a knob event or another press" now reads "transient — a knob event or another
+   press clears it, and ui_task times it out after 3 s (R61)", matching the
+   ui_task timeout at ui.c:93-104. Comment-only.
+
+## Fix round 1 verification
+
+- `tools/idf.sh build`: **green**, no warnings in the newest build log (the only
+  grep hits for "error" are source filenames: esp_tls_error_capture.c,
+  error.c). `yotwo.bin` 0x6a460 = 435,296 B, app partition 89% free.
+  audio_pipeline.c.obj and ui.c.obj timestamps confirm both edited files built.
+  Note: the first build attempt failed on the still-running `install.sh esp32`
+  (python env had esptool 4.12.0, v5.5.6 requires ~=4.14); waited for the
+  background install to finish, then the build passed first try.
+- `tools/tests/run_all.sh`: **ALL PASSED** (small 4/4, dsp 73/73; printed
+  numerics identical to the R36-reported values — energy 0.034812, spread
+  ratio[0] 0.164338, golden corr 0.938944; these files are not host-compiled, so
+  no change was expected).
+- No artifact copy: `/mnt/c` does not exist on this machine (the handoff notes
+  the Windows-crossing flow is obsolete here) — the controller flashes from
+  `firmware/build/yotwo.bin` locally.
+- Self-review of the commit diff done (race walkthrough above); the controller's
+  pending progress.md edit was deliberately left out of the commit.
+
+## Waiting on
+
+- Controller re-review of `2ce8508..8bcb95d` (the fix round 1 diff), then the
+  flash + right-encoder diagnostic moment with the owner.
+
+## Fix round 2 (dead buttons — R64)
+
+Commit `9c57f1f` — `input: fix dead buttons — down_ms re-latch kept the hold
+clock at zero (R64)` — `firmware/main/hardware/input.c` only.
+
+### What changed
+
+The R51 "real-time hold clock" had replaced the accumulator with
+`b->down_ms = (now - down_start) * portTICK_PERIOD_MS`, but the poll that
+latches `down_start` (when `down_ms == 0`) immediately writes `down_ms = 0`
+back, so the sentinel never clears and `down_start` re-latches every poll:
+by induction `down_ms ≡ 0` for the whole press, the hold check
+(`>= 700`/`>= 1500`) and the release debounce (`>= 40`) never fire, and
+pressed buttons post nothing. Both down branches (knobs, power) now restore
+the accumulator for the sentinel/debounce while keeping the real-time clock
+for the hold threshold:
+
+```c
+if (b->down_ms == 0) b->down_start = xTaskGetTickCount();
+b->down_ms += POLL_MS;
+const int held = (xTaskGetTickCount() - b->down_start) * portTICK_PERIOD_MS;
+if (!b->consumed && held >= knobs[i].hold_ms) { ... post(knobs[i].hold, 0); }
+```
+
+Identical shape for the power block (`POWER_HOLD_MS`). The struct comment on
+`down_ms` was corrected (it claimed "real time"; it is the poll-counted
+debounce accumulator, 0 = up), and the branch comment now explains both
+clocks and why they differ. Release branch, BOTH-press path, and the press
+post are untouched; `held` is real elapsed time, so poll jitter cannot fire
+holds early and stretched polls cannot delay them — R51's actual intent.
+
+### Why the shape is correct
+
+Induction: `down_ms` moves off zero at the first down poll (`+= POLL_MS`),
+so the `down_ms == 0` latch fires exactly once per press; after that
+`down_ms != 0` and only accumulates, hence the sentinel/debounce works and
+`down_start` stays fixed for the press.
+
+### Self-review (mental simulation)
+
+- 2-second press (100 low polls at 20 ms, then release): poll 1 latches
+  `down_start` and sets `down_ms = 20`; `down_ms` counts 20..2000; at the
+  poll where real elapsed crosses 700 ms (~poll 36, ~0.70–0.72 s wall time)
+  exactly one `UI_EV_L_HOLD` fires and sets `consumed`; the release poll
+  sees `down_ms = 2000 >= 40` but `consumed` suppresses the press post and
+  resets `down_ms = 0`, `consumed = false`. Net: one hold post at ~700 ms
+  real time, no press post.
+- Short ~100 ms press (5 low polls): `down_ms` peaks at 100 < 700, no hold;
+  release poll: `down_ms = 100 >= 40`, `!consumed` → exactly one press post
+  on release. Debounce remains "two consecutive down polls" (40 at the
+  second poll).
+- Power button: unchanged semantics, `consumed = true` at boot still gates
+  the first hold until one release.
+
+### Build / test
+
+- `tools/idf.sh build`: green, first try. `yotwo.bin` 0x6a4d0 (89% app
+  partition free).
+- `tools/tests/run_all.sh`: **ALL PASSED** (small 4/4, dsp 73/73 — input.c
+  is not host-compiled; regression sanity only).
+- Not flashed, no serial port touched, per instructions.
