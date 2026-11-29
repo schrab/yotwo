@@ -171,6 +171,16 @@ chip-select traffic at today's 100 kHz I2C.
   hashes double as seeds/offsets for generative drift. Filter default
   MGMT + DATA with rate-limited aggregation (data frames catch phones moving
   through the room); MGMT-only is the fallback if the callback rate hurts.
+- **BLE scan** (`mod/rfscan.c`, phase 4b, config-gated): NimBLE, OBSERVER role
+  only, 0 connections, host allocations partly in PSRAM — roughly 40–60 KB
+  DRAM and 15–20 KB IRAM scan-only. Accepted only if the heap watermark and
+  IRAM linker check pass (yotwo's IRAM overflowed once already; the BT
+  controller eats IRAM). Radio time is **software time-multiplexed**: the BLE
+  scanner pauses promiscuous mode during its scan windows (e.g. 200 ms every
+  ~2 s; the Wi-Fi stream stays ~90% continuous), avoiding the coexistence
+  module entirely. BLE-only — Bluetooth Classic would need Bluedroid, too
+  heavy for this board's IRAM. A clean cut if RAM/IRAM say no: the sniffer's
+  feature interface is radio-agnostic.
   With RF on, `esp_random()` is true hardware RNG — entropy for the
   generative side, which the offline plan would have had to fake.
 
@@ -210,7 +220,9 @@ returning to pure viz.
 2. **Paulstretch stereo engine** + param framework. Acceptance: 20× stretch
    from SD, 10 minutes glitch-free, budget log < 50%.
 3. **Viz + sensors + overlays**.
-4. **RF-sniffer modulation** + NVS presets.
+4. **RF-sniffer modulation** (Wi-Fi promiscuous) + NVS presets.
+4b. **BLE scan** added behind a config flag, gated on measured heap watermark
+    and IRAM headroom.
 5. **Second engine** (granular/drone) — extension point, out of scope here.
 
 ## Non-goals
@@ -230,5 +242,7 @@ in the pre-DSP releases.
 - **Internal RAM shortfall** → OLA accumulators and the output ring move to
   PSRAM as a last resort (sequential access, ~6 MB/s is enough for OLA); the
   FFT scratch and tables never move.
+- **BLE does not fit** (DRAM or IRAM) → phase 4b stays Wi-Fi-only; the
+  sniffer feature interface is unchanged.
 - **PSRAM cache-workaround cost on rev 1.0** — the rev-1 unit is the one to
   benchmark on first; rev 3.0 results will be better.
