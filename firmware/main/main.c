@@ -7,6 +7,7 @@
 #include "esp_log.h"
 #include "nvs_flash.h"
 #include "accel.h"
+#include "audio_pipeline.h"
 #include "board.h"
 #include "battery.h"
 #include "display.h"
@@ -69,6 +70,7 @@ void app_main(void)
     storage_init();
     battery_init();
     power_init();
+    audio_pipeline_start();
 
     // The audio pipeline (dsp/) starts here from Task 8 on. Until then the player
     // boots to the status screen and the knobs are proven by the log.

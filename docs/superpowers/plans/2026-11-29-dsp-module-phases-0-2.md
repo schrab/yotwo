@@ -1582,7 +1582,7 @@ git commit -m "dsp: audio features (16 log bands + centroid from engine magnitud
 - Consumes: `ring_*`, `wav_parse`, `fft_init/ready/backend`, `board_audio_open/close/write`, `storage_*`, `dsp_malloc_*`.
 - Produces: `void audio_pipeline_start(void)` — runs the target FFT self-test (which also leaves the tables live for n=4096, so `ps_new` works later), starts the file feeder and the audio task (core 1, prio 23). Engines for now: a **tone** fallback and a **passthrough** (SD → speakers at 1×) proving the chain. Paulstretch replaces passthrough in Task 14.
 
-- [ ] **Step 1: Write `dsp/audio_pipeline.h`**
+- [x] **Step 1: Write `dsp/audio_pipeline.h`**
 
 ```c
 #pragma once
@@ -1592,7 +1592,7 @@ git commit -m "dsp: audio features (16 log bands + centroid from engine magnitud
 void audio_pipeline_start(void);
 ```
 
-- [ ] **Step 2: Write `dsp/file_task.h` / `file_task.c`**
+- [x] **Step 2: Write `dsp/file_task.h` / `file_task.c`**
 
 `file_task.h`:
 
@@ -1711,7 +1711,7 @@ void file_task_start(void)
 }
 ```
 
-- [ ] **Step 3: Write `dsp/audio_pipeline.c`**
+- [x] **Step 3: Write `dsp/audio_pipeline.c`**
 
 ```c
 #include "audio_pipeline.h"
@@ -1830,9 +1830,9 @@ void audio_pipeline_start(void)
 }
 ```
 
-- [ ] **Step 4: Wire into `main.c`** — add `#include "audio_pipeline.h"` to the includes and `audio_pipeline_start();` right after `power_init();`.
+- [x] **Step 4: Wire into `main.c`** — add `#include "audio_pipeline.h"` to the includes and `audio_pipeline_start();` right after `power_init();`.
 
-- [ ] **Step 5: Build, flash, listen**
+- [x] **Step 5: Build, flash, listen**
 
 ```bash
 # in WSL:
@@ -1847,7 +1847,7 @@ Tap RST, capture with `python -m serial.tools.miniterm COM11 115200`. Expected i
 
 If the selftest prints FAIL: the esp-dsp kernel call convention differs — check `dsps_fft2r_fc32_ae32`'s expected input/output order in the installed component (Task 6's verification duty) and fix `fft_esp.c`; the desktop suite is unaffected.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add -A
