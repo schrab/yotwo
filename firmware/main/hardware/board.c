@@ -139,8 +139,11 @@ esp_err_t board_audio_init(void)
     chan_cfg.auto_clear = true;
     // About 185 ms of audio at 44.1 kHz stereo (the default is about 32 ms), so that a
     // short stall in the decoder does not reach the speaker as a gap.
+    // 1024, not 1023: the descriptor size must be a clean multiple of the pipeline's
+    // write blocks; an odd frame count left every descriptor boundary landing mid-block
+    // (R65 crackle experiment — low-stretch transients exposed it, high stretch masked it).
     chan_cfg.dma_desc_num = 8;
-    chan_cfg.dma_frame_num = 1023;
+    chan_cfg.dma_frame_num = 1024;
     ESP_RETURN_ON_ERROR(i2s_new_channel(&chan_cfg, &s_i2s_tx, NULL), TAG, "I2S channel");
     const i2s_std_config_t std_cfg = {
         .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(44100),
