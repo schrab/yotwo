@@ -10,6 +10,7 @@ static int pass, fail;
 #include "ring.h"
 #include "wav.h"
 #include "fft.h"
+#include "features.h"
 #include <math.h>
 
 static void test_ring(void)
@@ -183,12 +184,46 @@ static void test_fft(void)
     fft_deinit();
 }
 
+static void test_features(void)
+{
+    // Sine at bin 150-ish (bin_hz = 44100/4096 ≈ 10.766): 1615 Hz.
+    const int n = 4096, nbins = n / 2;
+    static float mags[4096];  // packed layout buffer, n floats
+    memset(mags, 0, sizeof(mags));
+    const float bin_hz = 44100.0f / n;
+    const int k0 = (int)(1615.0f / bin_hz);
+    mags[2 * k0] = 100; mags[2 * k0 + 1] = 0;
+    mags[2 * (nbins - k0)] = 100;  // mirror
+    feat_t f;
+    feat_extract(mags, nbins, bin_hz, &f);
+    int best = 0;
+    for (int b = 1; b < FEAT_BANDS; b++) if (f.bands[b] > f.bands[best]) best = b;
+    // Band edges are 30·(14000/30)^(b/16): 1615 Hz sits in band 9 or 10.
+    CHECK("sine lands in band 9 or 10", best == 9 || best == 10);
+    CHECK("other bands are near zero", f.bands[(best + 4) % FEAT_BANDS] < 1e-3f);
+    CHECK("centroid sits mid-band-range", f.centroid > 0.5f && f.centroid < 0.72f);
+
+    // DC and Nyquist slots must not leak into the bands.
+    mags[0] = 5000; mags[1] = 5000;
+    feat_extract(mags, nbins, bin_hz, &f);
+    int best2 = 0;
+    for (int b = 1; b < FEAT_BANDS; b++) if (f.bands[b] > f.bands[best2]) best2 = b;
+    CHECK("DC/Nyquist ignored", best2 == 9 || best2 == 10);
+
+    const float sig[8] = { 1, 1, 1, 1, -1, -1, -1, -1 };
+    CHECK("rms of square", fabsf(feat_rms(sig, 8) - 1) < 1e-6f);
+    CHECK("peak of square", feat_peak(sig, 8) == 1);
+    const float zeros[8] = { 0 };
+    CHECK("rms of silence", feat_rms(zeros, 8) == 0);
+}
+
 int main(void)
 {
     test_ring();
     test_ring_clips();
     test_wav();
     test_fft();
+    test_features();
     printf("dsp units: %d passed, %d failed\n", pass, fail);
     return fail != 0;
 }

@@ -1441,7 +1441,7 @@ git commit -m "dsp: real-FFT layer (kissfft layout) over esp-dsp ae32 / portable
 **Interfaces:**
 - Produces: `#define FEAT_BANDS 16`; `typedef struct { float rms, peak, bands[FEAT_BANDS], centroid; } feat_t;`; `void feat_extract(const float *mags, int nbins, float bin_hz, feat_t *out)` (mags in the `fft.h` packed layout: slot 0 DC, slot 1 Nyquist, 2k/2k+1 = bin k; `nbins` = n/2; bands are **unnormalised mean power** per log-spaced band 30 Hz–14 kHz); `float feat_rms(const float *s, int n)`, `float feat_peak(const float *s, int n)`. Task 8's pipeline fills `feat_t` from engine magnitudes + output samples.
 
-- [ ] **Step 1: Write the failing tests** (append; add features.c to dsp_units.sh):
+- [x] **Step 1: Write the failing tests** (append; add features.c to dsp_units.sh):
 
 ```c
 #include "features.h"
@@ -1480,9 +1480,9 @@ static void test_features(void)
 }
 ```
 
-- [ ] **Step 2: Run to verify failure.**
+- [x] **Step 2: Run to verify failure.**
 
-- [ ] **Step 3: Write `features.h` / `features.c`**
+- [x] **Step 3: Write `features.h` / `features.c`**
 
 `features.h`:
 
@@ -1561,7 +1561,7 @@ float feat_peak(const float *s, int n)
 }
 ```
 
-- [ ] **Step 4: Run to green**, build for target, commit:
+- [x] **Step 4: Run to green**, build for target, commit:
 
 ```bash
 PATH="$HOME/bin:$PATH" tools/tests/dsp_units.sh
