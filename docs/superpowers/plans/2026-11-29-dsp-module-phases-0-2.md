@@ -659,7 +659,7 @@ git commit -m "Strip to the DSP module skeleton: board + input + minimal status 
 **Interfaces:**
 - Produces: `void *dsp_malloc_internal(size_t)`, `void *dsp_malloc_psram(size_t)`, `void dsp_free(void *)`; `ring_t *ring_new(int frames, int frame_bytes, void *(*alloc)(size_t))`, `void ring_free(ring_t *)`, `int ring_write(ring_t *, const void *, int frames)` (returns frames written, ≤ requested), `int ring_read(ring_t *, void *, int frames)` (returns frames read), `int ring_count(const ring_t *)`, `int ring_space(const ring_t *)`, `void ring_reset(ring_t *)`. Tasks 8 and 14 rely on these exact names.
 
-- [ ] **Step 1: Write the failing tests** — create `tools/tests/dsp_test_main.c`:
+- [x] **Step 1: Write the failing tests** — create `tools/tests/dsp_test_main.c`:
 
 ```c
 // Desktop tests for firmware/main/dsp: pure C, no ESP-IDF. Run by tools/tests/dsp_units.sh.
@@ -729,7 +729,7 @@ cc -std=c11 -w -O1 -Ifirmware/main/dsp -o "$OUT" \
 "$OUT"
 ```
 
-- [ ] **Step 2: Run to verify the tests fail**
+- [x] **Step 2: Run to verify the tests fail**
 
 ```bash
 PATH="$HOME/bin:$PATH" tools/tests/dsp_units.sh
@@ -737,7 +737,7 @@ PATH="$HOME/bin:$PATH" tools/tests/dsp_units.sh
 
 Expected: compile error, `ring.h: No such file`.
 
-- [ ] **Step 3: Write `firmware/main/dsp/mem.h` and `mem.c`**
+- [x] **Step 3: Write `firmware/main/dsp/mem.h` and `mem.c`**
 
 `mem.h`:
 
@@ -784,7 +784,7 @@ void dsp_free(void *p) { free(p); }
 #endif
 ```
 
-- [ ] **Step 4: Write `firmware/main/dsp/ring.h` and `ring.c`**
+- [x] **Step 4: Write `firmware/main/dsp/ring.h` and `ring.c`**
 
 `ring.h`:
 
@@ -894,7 +894,7 @@ void ring_reset(ring_t *r)
 }
 ```
 
-- [ ] **Step 5: Run the tests until green**
+- [x] **Step 5: Run the tests until green**
 
 ```bash
 PATH="$HOME/bin:$PATH" tools/tests/dsp_units.sh
@@ -902,7 +902,7 @@ PATH="$HOME/bin:$PATH" tools/tests/dsp_units.sh
 
 Expected: `dsp units: ... passed, 0 failed`.
 
-- [ ] **Step 6: Wire into the build and the suite**
+- [x] **Step 6: Wire into the build and the suite**
 
 `firmware/main/CMakeLists.txt` becomes:
 
@@ -919,7 +919,7 @@ idf_component_register(SRC_DIRS "dsp" "hardware" "ui"
 PATH="$HOME/bin:$PATH" tools/tests/dsp_units.sh || status=1
 ```
 
-- [ ] **Step 7: Target build + full suite + commit**
+- [x] **Step 7: Target build + full suite + commit**
 
 ```bash
 tools/idf.sh build 2>&1 | tail -3                 # expect Project build complete.

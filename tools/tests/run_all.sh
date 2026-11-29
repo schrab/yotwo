@@ -4,6 +4,6 @@
 cd "$(dirname "$0")/../.."
 status=0
 tools/tests/small_units.sh || status=1
-# dsp/ tests are added by Task 4 onwards as dsp_units.sh.
+PATH="$HOME/bin:$PATH" tools/tests/dsp_units.sh || status=1
 [ $status = 0 ] && echo "ALL PASSED" || echo "SOME FAILED"
 exit $status

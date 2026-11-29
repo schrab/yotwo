@@ -12,7 +12,8 @@
 #include "display.h"
 #include "input.h"
 #include "power.h"
-#include "ring.h"
+// the LED ring in hardware/; dsp/ring.h (the frame ring) would otherwise shadow it.
+#include "hardware/ring.h"
 #include "storage.h"
 #include "ui.h"
 
