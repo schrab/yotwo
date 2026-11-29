@@ -11,6 +11,7 @@ static int pass, fail;
 #include "wav.h"
 #include "fft.h"
 #include "features.h"
+#include "ps.h"
 #include <math.h>
 
 static void test_ring(void)
@@ -217,13 +218,76 @@ static void test_features(void)
     CHECK("rms of silence", feat_rms(zeros, 8) == 0);
 }
 
+// Task 9: the engine must consume produced/stretch input frames per produced hop
+// (plus the initial analysis window), within 8 frames over 200 hops. R3: the 20x
+// model is produced/20 (consumed = produced/S + n), and acc carries a credit
+// across feeds instead of clamping to zero.
+static void test_ps_rate(void)
+{
+    const ps_cfg_t cfg = { .n = 4096, .k = 8, .decim = 4, .channels = 2, .sample_rate = 44100 };
+    const ps_alloc_t mem = { .alloc = malloc, .release = free };
+    ps_t *ps = ps_new(&cfg, &mem);
+    CHECK("ps allocs", ps != NULL);
+    CHECK("hop is n/k", ps_hop(ps) == 512);
+    CHECK("hungry for a full window at first", ps_input_needed(ps) == 4096);
+
+    static float in[4096 * 2];
+    memset(in, 0, sizeof(in));
+    long fed = 0, produced = 0;
+    static float out[512 * 2];
+    // At stretch 1: consumed ≈ produced (plus the initial full window).
+    for (int guard = 0; guard < 100000 && produced < 512 * 200; guard++) {
+        const int need = ps_input_needed(ps);
+        if (need) {
+            ps_feed(ps, in, need);
+            fed += need;
+            continue;
+        }
+        const int hop = ps_step(ps, out);
+        if (hop == 0) break;
+        produced += hop;
+    }
+    CHECK("1x produced", produced == 512 * 200);
+    // the engine accrues hop/S of input per produced hop and the loop exits right
+    // after the last step, with that final credit still unfed — feed it off so fed
+    // measures everything the engine consumed for the audio it produced
+    int tail;
+    while ((tail = ps_input_needed(ps)) > 0) { ps_feed(ps, in, tail); fed += tail; }
+    CHECK("1x consumed ~ what it produced (+ first window)",
+          labs(fed - (produced + 4096)) <= 8);
+    ps_free(ps);
+
+    // At stretch 20: fed ≈ 4096 + produced/20.
+    ps_t *ps2 = ps_new(&cfg, &mem);
+    CHECK("second engine allocs (fft tables shared)", ps2 != NULL);
+    ps_set_stretch(ps2, 20.0f);
+    fed = 0; produced = 0;
+    for (int guard = 0; guard < 100000 && produced < 512 * 200; guard++) {
+        const int need = ps_input_needed(ps2);
+        if (need) {
+            ps_feed(ps2, in, need);
+            fed += need;
+            continue;
+        }
+        const int hop = ps_step(ps2, out);
+        if (hop == 0) break;
+        produced += hop;
+    }
+    CHECK("20x produced", produced == 512 * 200);
+    while ((tail = ps_input_needed(ps2)) > 0) { ps_feed(ps2, in, tail); fed += tail; }
+    CHECK("20x consumed 1/20th", labs(fed - (4096 + produced / 20)) <= 8);
+    ps_free(ps2);
+}
+
 int main(void)
 {
     test_ring();
     test_ring_clips();
     test_wav();
     test_fft();
+    if (fft_init(4096) != 0) return 1;  // test_fft leaves the tables deinitialised; the ps suites need them live
     test_features();
+    test_ps_rate();
     printf("dsp units: %d passed, %d failed\n", pass, fail);
     return fail != 0;
 }

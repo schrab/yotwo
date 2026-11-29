@@ -1,0 +1,32 @@
+#pragma once
+// Paulstretch engine. The caller owns the FFT tables (fft_init/fft_ready — many
+// engines share one size) and feeds interleaved input frames; the engine emits hop
+// frames per ps_step at the configured stretch. The interfaces here are final —
+// later tasks only grow the internals (analysis/synthesis, spread/tone, bins).
+#include <stdbool.h>
+#include <stddef.h>
+
+typedef struct {
+    int n;            // analysis window (2048..8192, power of two)
+    int k;            // overlap: hop = n / k
+    int decim;        // analysis FFT recomputed every `decim`-th hop (1 = every hop)
+    int channels;     // 1 or 2
+    float sample_rate; // only used by ps_bin_hz()
+} ps_cfg_t;
+
+typedef struct {
+    void *(*alloc)(size_t bytes);      // big buffers (history, OLA, mags): PSRAM on target
+    void (*release)(void *p);
+} ps_alloc_t;
+
+typedef struct ps_t ps_t;
+
+ps_t *ps_new(const ps_cfg_t *cfg, const ps_alloc_t *mem);   // NULL on bad cfg, no tables, or no memory
+void ps_free(ps_t *ps);
+int ps_input_needed(const ps_t *ps);    // frames to feed before the next step can run (0 = ready)
+void ps_feed(ps_t *ps, const float *in, int frames);        // interleaved, `channels` floats per frame
+void ps_set_stretch(ps_t *ps, float s); // >= 1
+bool ps_is_frozen(const ps_t *ps);
+void ps_set_freeze(ps_t *ps, bool on);
+int ps_step(ps_t *ps, float *out);      // writes hop × channels floats; returns hop, or 0 if hungry
+int ps_hop(const ps_t *ps);

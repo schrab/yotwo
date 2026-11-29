@@ -1893,7 +1893,7 @@ int ps_step(ps_t *ps, float *out);      // writes hop × channels floats; return
 int ps_hop(const ps_t *ps);
 ```
 
-- [ ] **Step 1: Write the failing rate test** (append; add `firmware/main/dsp/ps.c` to dsp_units.sh; also add, in `main()`, immediately **after** the `test_fft()` call — test_fft deliberately leaves the tables deinitialised, and the ps suites need them live — the line `if (fft_init(4096) != 0) return 1;`):
+- [x] **Step 1: Write the failing rate test** (append; add `firmware/main/dsp/ps.c` to dsp_units.sh; also add, in `main()`, immediately **after** the `test_fft()` call — test_fft deliberately leaves the tables deinitialised, and the ps suites need them live — the line `if (fft_init(4096) != 0) return 1;`):
 
 ```c
 #include "ps.h"
@@ -1951,11 +1951,11 @@ static void test_ps_rate(void)
 }
 ```
 
-- [ ] **Step 2: Run to verify failure** (`ps.h: No such file`).
+- [x] **Step 2: Run to verify failure** (`ps.h: No such file`).
 
-- [ ] **Step 3: Write `ps.h`** exactly as the interface block above (plus `#include <stdbool.h>`, `#include <stddef.h>`; doc comments from the block).
+- [x] **Step 3: Write `ps.h`** exactly as the interface block above (plus `#include <stdbool.h>`, `#include <stddef.h>`; doc comments from the block).
 
-- [ ] **Step 4: Write `ps.c`** — structure, history, accounting; the synthesis block is a stub:
+- [x] **Step 4: Write `ps.c`** — structure, history, accounting; the synthesis block is a stub:
 
 ```c
 #include "ps.h"
@@ -2114,9 +2114,9 @@ int ps_step(ps_t *ps, float *out)
 }
 ```
 
-- [ ] **Step 5: Run to green** — `PATH="$HOME/bin:$PATH" tools/tests/dsp_units.sh` → 0 failed. (If the 1×/20× tolerance trips, the `acc` accounting is wrong — fix the accounting, not the tolerance.)
+- [x] **Step 5: Run to green** — `PATH="$HOME/bin:$PATH" tools/tests/dsp_units.sh` → 0 failed. (If the 1×/20× tolerance trips, the `acc` accounting is wrong — fix the accounting, not the tolerance.)
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add -A
