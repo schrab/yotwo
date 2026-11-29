@@ -32,7 +32,9 @@ implementation plan are committed; **no plan task has been executed yet**:
 **Environment split** (plan Task 0 sets up the WSL side):
 
 - Builds, host tests, `python3`/numpy, simulator: **WSL Ubuntu clone at
-  `~/yotwo`**, ESP-IDF **v5.5.2** per `docs/building.md`.
+  `~/yotwo`**, ESP-IDF **v5.5.6** per `docs/building.md` (owner moved the
+  plan's v5.5.2 pin to the latest v5.5 patch — its toolchain was already on
+  the machine).
 - Git and the hardware side: the **Windows checkout** (`C:\Users\schra\Developer\yotwo`)
   — flashing and serial capture on **COM11** with manual bootloader mode
   (the physical EN/RST steps need a human). Build artifacts cross over via
@@ -73,8 +75,8 @@ Key invariants:
 
 ## Build and test
 
-- ESP-IDF **v5.5.2**. `tools/idf.sh` loads it from `$IDF_PATH` or
-  `~/esp/v5.5.2/esp-idf` and passes arguments to `idf.py`. It deliberately
+- ESP-IDF **v5.5.6**. `tools/idf.sh` loads it from `$IDF_PATH` or
+  `~/esp/v5.5.6/esp-idf` and passes arguments to `idf.py`. It deliberately
   refuses `flash` and `erase*` — those go through `tools/flash.sh`.
 - Common commands:
 

@@ -2,9 +2,9 @@
 
 ## Toolchain
 
-- **ESP-IDF v5.5.2**: follow Espressif's
-  [installation guide](https://docs.espressif.com/projects/esp-idf/en/v5.5.2/esp32/get-started/index.html).
-  `tools/idf.sh` looks for it in `$IDF_PATH`, else `~/esp/v5.5.2/esp-idf`.
+- **ESP-IDF v5.5.6** (latest of the v5.5 line): follow Espressif's
+  [installation guide](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32/get-started/index.html).
+  `tools/idf.sh` looks for it in `$IDF_PATH`, else `~/esp/v5.5.6/esp-idf`.
 - For the desktop tests and simulator, a C compiler and `python3` (and
   `node`, if present, for one extra check).
 - For flashing, [uv](https://docs.astral.sh/uv/) or `pip install esptool`.
