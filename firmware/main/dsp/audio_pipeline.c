@@ -130,14 +130,24 @@ static void pipeline_task(void *arg)
                     ps_set_spread(ps, sp);
                     const float tn = runtime_take_tone(&reapplied);
                     ps_set_tone(ps, tn);
-                    ps_set_freeze(ps, runtime_frozen());
+                    // the mirror is the freeze authority at a rebuild (F2), and a
+                    // freeze edge latched alongside the window request is already
+                    // counted in it — so the edge is consumed, never re-applied: a
+                    // plain toggle would apply the same press a second time and
+                    // leave engine vs mirror inverted for every later press and
+                    // rebuild. mirror read and edge consume sit back-to-back; the
+                    // xor scheme cannot shrink that straddle window further.
+                    const bool frozen = runtime_frozen();
+                    runtime_take_freeze();
+                    ps_set_freeze(ps, frozen);
                     ESP_LOGI(TAG, "window %s %d, spread %d.%02d, tone %d.%02d%s (brief gap while the OLA refills)",
                              cur_n == wn ? "->" : "stays", cur_n,
                              (int)sp, (int)(sp * 100.0f + 0.5f) % 100,
                              (int)tn, (int)(tn * 100.0f + 0.5f) % 100,
                              ps_is_frozen(ps) ? ", frozen" : "");
+                } else if (runtime_take_freeze()) {
+                    ps_set_freeze(ps, !ps_is_frozen(ps));
                 }
-                if (runtime_take_freeze()) ps_set_freeze(ps, !ps_is_frozen(ps));
                 // spread/tone apply only when the knobs moved them (seq-compare):
                 // ps_set_spread recomputes the whole tilt table, never per step
                 bool changed;

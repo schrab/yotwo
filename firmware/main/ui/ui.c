@@ -49,8 +49,8 @@ static void draw(void)
     gfx_clear();
     char line[24];   // roomy: gcc's format-truncation check sizes "%d/%d" pessimistically
     if (s_battery_view) {
-        // the power press's battery screen (R58): no timers, it persists until
-        // a knob event or another press
+        // the power press's battery screen (R58): transient — a knob event or
+        // another press clears it, and ui_task times it out after 3 s (R61)
         battery_status_t bs;
         battery_get(&bs);
         gfx_text_centered("BAT", 2, GFX_WHITE);
