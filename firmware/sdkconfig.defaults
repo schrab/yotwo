@@ -66,4 +66,4 @@ CONFIG_COMPILER_OPTIMIZATION_PERF=y
 CONFIG_LWIP_MAX_SOCKETS=16
 
 # esp-dsp: largest FFT the paulstretch engine builds tables for (n/2 = 4096 complex).
-CONFIG_DSP_MAX_FFT_SIZE=8192
+CONFIG_DSP_MAX_FFT_SIZE_8192=y
