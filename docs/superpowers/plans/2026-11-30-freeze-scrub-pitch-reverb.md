@@ -99,7 +99,7 @@ Run `tools/tests/run_all.sh`; expected FAIL on the new assertions (scrub current
 
 - [ ] **Step 3: Implement the scrub**
 
-In `ps.c`, factor the analysis window/Hann/FFT/magnitude body from `ps_step` into `analyse(ps, ch, offset, dst)`; the normal path rotates `mag_old`/`mag_new` then calls `analyse(..., 0, ch->mag_new)` and sets `d = decim`; the frozen path calls `analyse(..., scrub, ch->mag_new)` directly when a new offset landed, with no rotation and no `d` change. Clamp the offset to `max(0, hist_w - n)` inside `ps_set_scrub` as well as in the setter's range check. In `audio_pipeline.c`, take scrub in the existing request block and call `ps_set_scrub` (one FFT only on a detent). In `ui.c`, route left turns while frozen to `runtime_set_scrub(current ± 128)` clamped 0..n; leave the non-frozen left turn as stretch.
+In `ps.c`, factor the analysis window/Hann/FFT/magnitude body from `ps_step` into `analyse(ps, ch, offset, dst)`; the normal path rotates `mag_old`/`mag_new` then calls `analyse(..., 0, ch->mag_new)` and sets `d = decim`; the frozen path calls `analyse(..., scrub, ch->mag_new)` directly when a new offset landed, with no rotation and no `d` change. Clamp the offset to `max(0, hist_w - n)` inside `ps_set_scrub` as well as in the setter's range check. In `audio_pipeline.c`, take scrub in the existing request block and call `ps_set_scrub` (one FFT only on a detent). In `ui.c`: left turns while frozen go to `runtime_set_pitch(current ± 1)` (inert until Task 3); non-frozen left turns stay stretch; add `SCRB` to the right-press cycle with right turns calling `runtime_set_scrub(current ± 128)`; and ignore `L_PRESS`/`L_HOLD` for 150 ms after any `L_TURN` so the worn switch cannot toggle freeze mid-rotation (owner change 2026-11-30).
 
 - [ ] **Step 4: Run the host suite**
 
@@ -107,7 +107,7 @@ Run `tools/tests/run_all.sh`; expected: all checks pass, including golden corr 0
 
 - [ ] **Step 5: On-target gate**
 
-Build, flash, capture: freeze, turn the left encoder both directions, listen for continuous movement through the captured phrase with no click or crackle; confirm underruns 0, no WDT, engine still `paulstretch n4096 k8 d4`.
+Build, flash, capture: select `SCRB` with right press, turn the right encoder both directions and listen for continuous movement through the captured phrase with no click or crackle; confirm a frozen left turn no longer toggles freeze/PITC; confirm underruns 0, no WDT, engine still `paulstretch n4096 k8 d4`.
 
 - [ ] **Step 6: Commit**
 
@@ -122,11 +122,11 @@ Commit `dsp: frozen-grain playhead scrub through the history window`.
 
 **Interfaces:**
 - Consumes: `ps_set_pitch`, `runtime_set_pitch`/`runtime_pitch` from Task 1; `analyse()` helper from Task 2.
-- Produces: frozen magnitude remap inside `ps_step`; right-turn PITC routing; rebuild-default behaviour.
+- Produces: frozen magnitude remap inside `ps_step`; frozen left-turn pitch routing (Task 2 now routes the request); rebuild-default behaviour.
 
 - [ ] **Step 1: Write failing host test `test_ps_pitch_shift()`**
 
-Setup as Task 2, one tone at bin 100 held through the window, frozen. Assert: (a) baseline emitted hop's spectral peak is near bin 100 of the hop FFT; (b) after `ps_set_pitch(ps, 12)` the peak is near twice that bin (±3) while `ps_step` still returns 512 frames — time unchanged; (c) `-12` moves it to about half; (d) `ps_set_pitch(ps, 0)` restores the baseline peak within ±3; (e) after a window rebuild (`ps_free` + `ps_new` at n=2048, with `fft_init(2048)`), pitch is 0 and scrub is 0 on the new engine (Review Focus 2). Do not assert on `ps_mags` — pitch is applied in synthesis, not analysis.
+Setup as Task 2, one tone at bin 100 held through the window, frozen. Assert: (a) baseline emitted hop's spectral peak is near bin 100 of the hop FFT; (b) after `ps_set_pitch(ps, 12)` the peak is near twice that bin (±3) while `ps_step` still returns 512 frames — time unchanged; (c) `-12` moves it to about half; (d) `ps_set_pitch(ps, 0)` restores the baseline peak within ±3; (e) with the engine NOT frozen, `ps_set_pitch(ps, 12)` still shifts the emitted peak (owner R5 — live pitch); (f) after a window rebuild (`ps_free` + `ps_new` at n=2048, with `fft_init(2048)`) and re-applying the runtime pitch, the shift persists while scrub resets to 0 (Review Focus 2, R5). Do not assert on `ps_mags` — pitch is applied in synthesis, not analysis.
 
 - [ ] **Step 2: Run it and watch it fail**
 
@@ -134,7 +134,7 @@ Run `tools/tests/run_all.sh`; expected FAIL on (b)/(c).
 
 - [ ] **Step 3: Implement pitch remap**
 
-In `ps.c`, `ps_set_pitch` caches `ratio = powf(2.0f, semi / 12.0f)`. In the frozen synthesis path, after tilt+floor has filled `frame_work`, if `ratio != 1.0f` remap bins into `fftbuf` as scratch: for each destination bin `j`, `src = j / ratio`, `i = floorf(src)`, `frac = src - i`, `scratch[j] = frame_work[i] + (frame_work[min(i+1, n/2)] - frame_work[i]) * frac`; copy back before the existing phase-fill loop; ratio 1 skips entirely. In `audio_pipeline.c`, take pitch in the request block and call `ps_set_pitch`. In `ui.c`, route right turns to `runtime_set_pitch(current ± 1)` clamped ±24 while PITC is active; freeze entry already selects PITC and exit already zeroes it (Task 1).
+In `ps.c`, `ps_set_pitch` caches `ratio = powf(2.0f, semi / 12.0f)`. In the **general synthesis path (frozen and non-frozen)**, after tilt+floor has filled `frame_work`, if `ratio != 1.0f` remap bins into `fftbuf` as scratch: for each destination bin `j`, `src = j / ratio`, `i = floorf(src)`, `frac = src - i`, `scratch[j] = frame_work[i] + (frame_work[min(i+1, n/2)] - frame_work[i]) * frac`; copy back before the existing phase-fill loop; ratio 1 skips entirely. In `audio_pipeline.c`, take pitch in the request block and call `ps_set_pitch`, and include pitch in the window-rebuild restore block (alongside spread/tone) so a persistent setting survives a rebuild (R5). The frozen left turn already calls `runtime_set_pitch` (Task 2); freeze entry selects PITC and exit zeroes scrub only — pitch persists.
 
 - [ ] **Step 4: Run the host suite**
 
