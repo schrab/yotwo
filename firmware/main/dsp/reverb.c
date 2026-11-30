@@ -14,7 +14,7 @@
 #include "mem.h"
 
 enum {
-    RB_RING = 16384,                 // 16384 × uint16 = 32 KB, allocated in PSRAM
+    RB_RING = 16384,                 // 16384 × uint16 = 32 KB, internal RAM
     RB_MASK = RB_RING - 1,
     RB_SUB = 32                      // frames per LFO update
 };
@@ -72,7 +72,7 @@ _Static_assert((int)(RB_SMEAR_OFF + RB_SMEAR_DEPTH) + 1 <= AP1_LEN - 1,
                "AP1 smear interpolation escapes its delay slice");
 
 struct reverb {
-    uint16_t *ring;      // PSRAM, 32 KB
+    uint16_t *ring;      // internal RAM, 32 KB
     int wp;              // ring write pointer (newest sample slot)
     uint32_t sample;     // running frame count, for the 32-frame LFO cadence
     float phase1, phase2;
@@ -150,7 +150,12 @@ reverb_t *reverb_new(void)
 {
     reverb_t *rb = dsp_malloc_internal(sizeof(*rb));
     if (!rb) return NULL;
-    uint16_t *ring = dsp_malloc_psram((size_t)RB_RING * sizeof(*ring));
+    // Internal RAM, not PSRAM: the feeder writes the input ring in PSRAM at a
+    // rate proportional to 1/stretch, and the reverb would read 32 KB of its
+    // delay state there on every audio write. On target the two contend for
+    // the shared bus/cache at 1x (micro-dropouts + UI lag; freeze stops the
+    // feeder and the dropouts vanish). The small hot struct stays internal too.
+    uint16_t *ring = dsp_malloc_internal((size_t)RB_RING * sizeof(*ring));
     if (!ring) { dsp_free(rb); return NULL; }
     memset(rb, 0, sizeof(*rb));
     rb->ring = ring;

@@ -1,6 +1,7 @@
 #pragma once
 // End-of-chain reverb: a small Dattorro/Griesinger allpass network. The 32 KB
-// packed delay ring lives in PSRAM; the small hot state stays in internal RAM.
+// packed delay ring and the small hot state both live in internal RAM: PSRAM
+// contention with the 1x feeder caused on-target micro-dropouts.
 #include <stddef.h>
 
 typedef struct reverb reverb_t;

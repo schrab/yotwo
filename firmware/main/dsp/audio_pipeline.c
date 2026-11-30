@@ -95,11 +95,6 @@ static void pipeline_task(void *arg)
         return;
     }
     board_audio_set_volume(60);   // owner-tuned level until a volume UI exists
-    // End-of-chain reverb (Task 4): the 32 KB packed ring comes from PSRAM and
-    // the small hot state from internal RAM. A failed allocation is not fatal —
-    // reverb_process is NULL-safe, so the player simply stays dry.
-    reverb_t *rb = reverb_new();
-    if (!rb) ESP_LOGE(TAG, "reverb did not start (memory?); staying dry");
     // The feeder runs at prio 3 and needs a beat to find and parse the card's wav
     // (measured ~200-300 ms); wait for it before choosing the engine. A card with
     // no wav leaves the ring NULL forever, so this settles at the full timeout.
@@ -136,6 +131,14 @@ static void pipeline_task(void *arg)
         ps = ps_new(&cfg, &mem);
         if (!ps) ESP_LOGE(TAG, "paulstretch did not start (memory?)");
     }
+    // End-of-chain reverb (Task 4): the 32 KB packed ring and the small hot
+    // state both live in internal RAM — PSRAM contends with the 1x feeder and
+    // caused on-target micro-dropouts. Created AFTER the engine so a reverb
+    // allocation cannot starve ps_new into the tone fallback (the engine's
+    // ola/fftbuf need 16 KB contiguous internal blocks). A reverb failure is
+    // non-fatal: reverb_process is NULL-safe, so the player simply stays dry.
+    reverb_t *rb = reverb_new();
+    if (!rb) ESP_LOGE(TAG, "reverb did not start (memory?); staying dry");
     bool tone = ps == NULL;
     float stretch = runtime_take_stretch();
     if (tone) ESP_LOGI(TAG, "engine: tone");
