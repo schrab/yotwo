@@ -25,10 +25,10 @@ static int s_stretch_idx = 6;  // index into the stretch table
 static int s_window_idx = 1;   // index into the window table
 
 // The right knob's active parameter: click cycles, turn adjusts (R47, R56).
-// PITC/REVB are inert here in Task 1 (Tasks 3/4 wire their turn handlers); freeze
-// selects PITC and restores the saved entry on exit.
-enum { P_STRE, P_WIND, P_SPRD, P_TONE, P_VOLU, P_TRAC, P_PITC, P_REVB, P_N };
-static const char *const P_NAME[P_N] = { "SLOW", "WIND", "SPRD", "TONE", "VOLU", "TRAC", "PITC", "REVB" };
+// Freeze selects PITC and restores the saved entry on exit (Task 1); SCRB is the
+// right-encoder scrub entry (R4). The PITC/REVB turn handlers arrive in Tasks 3/4.
+enum { P_STRE, P_WIND, P_SPRD, P_TONE, P_VOLU, P_TRAC, P_PITC, P_REVB, P_SCRB, P_N };
+static const char *const P_NAME[P_N] = { "SLOW", "WIND", "SPRD", "TONE", "VOLU", "TRAC", "PITC", "REVB", "SCRB" };
 static int s_param = P_STRE;
 static int s_saved_param = P_STRE; // the active entry before freeze, restored on exit
 static float s_spread = 0.5f;  // engine-neutral, matches ps_new's defaults
@@ -90,6 +90,9 @@ static void draw(void)
             // semitones, zero-signed: 0 / +12 / -7, always within 4 chars
             if (s_pitch > 0) snprintf(line, sizeof(line), "+%d", s_pitch);
             else snprintf(line, sizeof(line), "%d", s_pitch);
+        } else if (s_param == P_SCRB) {
+            // scrub frames, 0..n (max 8192 — four characters), no suffix
+            snprintf(line, sizeof(line), "%d", s_scrub);
         } else {
             // spread/tone/reverb as ".dd" — leading zero dropped for a stable
             // width; integer split, so no float printf dependency
@@ -112,6 +115,12 @@ static void draw(void)
 static void ui_task(void *arg)
 {
     TickType_t shown_at = 0;   // when the battery view toggled on, for its 3 s timeout
+    // Worn-switch suppression (R4): discard a phantom press/hold inside 150 ms
+    // of the last left twist. The seen flag keeps the very first press after boot
+    // live even though the tick count starts at 0.
+    TickType_t last_l_turn = 0;
+    bool l_turn_seen = false;
+    const TickType_t l_glitch = pdMS_TO_TICKS(150);
     for (;;) {
         // the battery readout is transient (R61): the owner wants it gone after
         // 3 s, so the queue wait shrinks to the time the view has left
@@ -137,17 +146,18 @@ static void ui_task(void *arg)
         switch (ev.type) {
         case UI_EV_L_TURN: {
             s_battery_view = false;   // any knob event returns to the param screen
+            last_l_turn = xTaskGetTickCount();   // arm the phantom-press gate (R4)
+            l_turn_seen = true;
             const int d = L_SIGN * ev.delta;
             if (runtime_frozen()) {
-                // Frozen: walk the playhead through the captured phrase, 128
-                // frames (≈2.9 ms at 44.1 kHz) per detent. The engine tightens
-                // this to hist_w - n on an early freeze.
-                const int n = WINDOW[s_window_idx];
-                int v = s_scrub + 128 * d;
-                if (v < 0) v = 0;
-                if (v > n) v = n;
-                s_scrub = v;
-                runtime_set_scrub(v);
+                // Frozen: the left encoder controls pitch (R4), ±1 semitone per
+                // detent. The engine's pitch path arrives in Task 3, so this is
+                // intentionally inert here; scrub lives under right-press SCRB.
+                int p = s_pitch + d;
+                if (p < -24) p = -24;
+                if (p > 24) p = 24;
+                s_pitch = p;
+                runtime_set_pitch(p);
             } else {
                 int i = s_stretch_idx + d;
                 if (i < 0) i = 0;
@@ -202,6 +212,17 @@ static void ui_task(void *arg)
                 file_track_select(s_track - 1);
                 break;
             }
+            case P_SCRB: {
+                // Right-encoder scrub (R4): 128 frames per detent, clamped to the
+                // current window; the engine tightens to hist_w - n on early freeze.
+                const int n = WINDOW[s_window_idx];
+                int v = s_scrub + 128 * d;
+                if (v < 0) v = 0;
+                if (v > n) v = n;
+                s_scrub = v;
+                runtime_set_scrub(v);
+                break;
+            }
             }
             break;
         }
@@ -216,26 +237,28 @@ static void ui_task(void *arg)
             break;
         }
         case UI_EV_L_PRESS: {
+            if (l_turn_seen && xTaskGetTickCount() - last_l_turn < l_glitch) break;  // R4
             s_battery_view = false;
             runtime_toggle_freeze();
             // Freeze side effects are UI-local (builder resolution 2): entering
-            // selects PITC so both frozen controls are live without cycling;
-            // leaving restores the saved entry and zeroes pitch/scrub. Reverb is
-            // independent of freeze and deliberately survives. Audio applies the
-            // runtime requests in Task 2/3; here they are inert state only.
+            // selects PITC (pitch on the left turn, scrub under right-press SCRB
+            // — R4); leaving restores the saved entry and zeroes scrub only.
+            // R5: pitch persists across unfreeze for non-frozen playback (Task 3
+            // wires the engine), so neither the mirror nor the runtime slot is
+            // cleared here. Reverb is independent of freeze and survives.
             if (runtime_frozen()) {
                 s_saved_param = s_param;
                 s_param = P_PITC;
             } else {
                 s_param = s_saved_param;
-                s_pitch = 0;
                 s_scrub = 0;
-                runtime_set_pitch(0);
                 runtime_set_scrub(0);
             }
             break;
         }
-        case UI_EV_L_HOLD:  s_battery_view = false; runtime_set_pause(!runtime_pause()); break;
+        case UI_EV_L_HOLD:
+            if (l_turn_seen && xTaskGetTickCount() - last_l_turn < l_glitch) break;  // R4
+            s_battery_view = false; runtime_set_pause(!runtime_pause()); break;
         case UI_EV_POWER_PRESS:
             s_battery_view = !s_battery_view;   // R58
             if (s_battery_view) shown_at = xTaskGetTickCount();   // the 3 s clock starts
