@@ -947,3 +947,111 @@ and `tools/backup.sh` were left untouched.
    audible; no task_wdt/reset and 10 s stats show underruns 0.
 
 No hardware was flashed by this fix round.
+
+## Fix round 11 — fill the output ring to a full BLOCK, not to the old watermark
+
+**Finding (Important, review of `8de98c3`).** Reducing `OUT_FRAMES` 1024→512 makes
+the output ring capacity (512) equal `BLOCK` (512), and the fill watermark
+`OUT_FRAMES - HIGH_WATER` becomes 256. The window knob exposes 2048, whose engine
+hop is 2048/8 = 256 frames. One hop fills the ring to only 256; the fill loop then
+exits (`space = 256`, not `> 256`) and `ring_read(s_out, block, BLOCK=512)` at
+:302 returns 256 < 512 → every block is counted as an underrun and the entire
+block is memset to silence. Before this diff (`OUT_FRAMES=1024`) two 256-frame
+hops filled 512 and the read succeeded. Net: window 2048 now produces continuous
+silence, a reachable UI setting.
+
+**Exact change — `firmware/main/dsp/audio_pipeline.c` only.**
+- Removed `#define HIGH_WATER (OUT_FRAMES / 2)` (old line 36). No firmware or host
+  test references it now; older plans/reports keep their historical text.
+- Fill loop (old lines 157-158):
+  ```c
+  // Keep the output ring above its watermark, then emit one block to the I2S.
+  while (ring_space(s_out) > OUT_FRAMES - HIGH_WATER) {
+  ```
+  became:
+  ```c
+  // Queue a full BLOCK before emitting one to the I2S. The old watermark
+  // test stopped after a single n2048 hop (256 frames), one short of the
+  // BLOCK read, so window 2048 counted every block as an underrun and
+  // silenced it. Fill until BLOCK is actually available instead. The
+  // space guard still keeps a step wider than the free space from writing
+  // a partial hop; tone/pause write BLOCK directly, hence the guard uses
+  // BLOCK while tone (ps may be NULL there).
+  while (ring_count(s_out) < BLOCK && ring_space(s_out) >= (tone ? BLOCK : ps_hop(ps))) {
+  ```
+  `tone` (not `ps == NULL`) is the guard authority deliberately: on the
+  "engine lost; tone until reboot" rollback `ps` can remain a dangling freed
+  pointer, so `tone ? BLOCK : ps_hop(ps)` avoids dereferencing it while giving the
+  correct guard in both modes. The hop is read inside the condition, so a window
+  rebuild that changes the hop mid-loop is picked up on the next iteration.
+
+**Window-2048 reasoning.** `WINDOW[] = {2048, 4096, 8192}` in `ui.c`; with k=8 the
+engine hop is `n/8`. At n=2048 the hop is 256 — exactly half of `BLOCK`/ring
+capacity. The old condition exited once `ring_space <= 256`, i.e. after one hop,
+leaving `ring_count == 256`; `ring_read(BLOCK)` then returned 256, so every write
+was an underrun and a full block of silence (continuous silence at that setting).
+With the new condition: n=2048 (hop 256) enters at count 0/space 512, writes 256
+(count 256/space 256), re-tests `256 < 512 && 256 >= 256` → enters again, writes
+256 (count 512/space 0), exits on `512 < 512 == false`, and the 512-frame read
+succeeds — two hops per block, as before `OUT_FRAMES` was halved. n=4096 (hop
+512) does one iteration to reach 512. Tone and pause write `BLOCK` directly and
+exit after one iteration. The `ring_space >= hop` guard is retained so a step
+wider than the free space cannot write a partial hop (`ring_write` would clamp).
+
+**Everything else untouched.** `OUT_FRAMES` stays 512 (the 4 KB saving is kept);
+8 DMA descriptors, `PS_LUT` 256, engine-first allocation, the 24 KB reverb ring
+and its round 1/2/5/7/9/11 fixes, gain staging/tanh clip, read/write code, R68's
+once-per-second yield, FTZ/DAZ, the 150 ms gate, SCRB/PITC and `tools/backup.sh`
+are unchanged. The pre-existing uncommitted plan/spec edits were left alone.
+
+### Verification (commands + output)
+
+```
+$ tools/tests/run_all.sh
+...
+ps alias: pitch-0 fnv = 7dd3c6a3772f4f97 (LUT-256 baseline 7dd3c6a3772f4f97)
+ps alias: +12 peak = 201 (pre-change 198)
+reverb geometry: ring = 12288, last slot = 12044, smear last = 94, lfo tap last = 3661/3750
+reverb: ghost on re-engage = 0
+reverb: tail after 2 s = 0
+reverb: mix between 1024/1024, strict 1024, differing 1021
+reverb gain: in rms 0.03991, out rms 0.03206, ratio 0.803, peak 0.16491, in step 0.09564, out step 0.09035
+ps golden: wcount = 656, mean band corr = 0.948477
+dsp units: 163 passed, 0 failed
+ALL PASSED
+SUITE_EXIT:0
+
+$ tools/idf.sh build
+[4/9] Building C object esp-idf/main/CMakeFiles/__idf_main.dir/dsp/audio_pipeline.c.obj
+...
+Generated /home/schrab/Projects/yotwo/firmware/build/yotwo.bin
+yotwo.bin binary size 0x6b4e0 bytes. Smallest app partition is 0x3c0000 bytes. 0x354b20 bytes (89%) free.
+Project build complete.
+BUILD_EXIT:0        # warning/error grep count = 0
+```
+
+163/163 host checks green; golden correlation unchanged at 0.948477. No host
+assertion can observe the target-only fill loop (host builds exclude
+`audio_pipeline.c`), so the proof is the trace above plus the controller's
+on-target listen.
+
+### Controller on-target checks (required to close this fix)
+
+1. App-only flash at `0x10000` (AGENTS.md: manual EN/RST bootloader entry, never
+   adapter 3.3 V/5 V, `--before no_reset --after no_reset`). Second boot MUST show
+   `engine: paulstretch n4096 k8 d4` (NOT `engine: tone`) and MUST NOT show
+   `reverb did not start (memory?); staying dry`.
+2. Turn the window knob to **2048**: it MUST produce sound, not continuous
+   silence; 10 s stats lines should show underruns 0 (no per-block underrun
+   storm). Return to 4096/8192 and confirm no regression.
+3. At stretch 1×, reverb OFF is clean (no micro-dropouts) and reverb ON is
+   audible; no task_wdt/reset.
+
+No hardware was flashed by this fix round.
+
+**Out-of-scope observation.** The third window, 8192, has a 1024-frame hop, which
+cannot fit in the 512-frame output ring; with the required
+`ring_space >= hop` guard that setting stays silent. It is unchanged by this fix
+and already known not to fit internal RAM on target (R36/R67), so the rebuild
+rolls back to 4096 before the loop can see it. Supporting 8192 would need a
+multi-block hop write/read redesign and is deferred, not attempted here.

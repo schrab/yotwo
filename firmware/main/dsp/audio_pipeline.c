@@ -33,8 +33,6 @@ static const char *TAG = "audio";
                                    // funded by half-storing the engine's Hann window
                                    // (w[n-i] = w[i], win holds n/2+1 floats: ~8 KB freed,
                                    // +3 KB of it spent here on block + pcm)
-#define HIGH_WATER (OUT_FRAMES / 2)
-
 // Every engine config below uses k=8 and at most two channels; the window knob
 // tops out at RUNTIME_MAX_N (8192, runtime.h). These bounds feed both the configs
 // and the static asserts on the hop buffers: a future k/window change must grow
@@ -154,8 +152,14 @@ static void pipeline_task(void *arg)
     TickType_t last_log = xTaskGetTickCount();
     TickType_t last_yield = last_log;
     for (;;) {
-        // Keep the output ring above its watermark, then emit one block to the I2S.
-        while (ring_space(s_out) > OUT_FRAMES - HIGH_WATER) {
+        // Queue a full BLOCK before emitting one to the I2S. The old watermark
+        // test stopped after a single n2048 hop (256 frames), one short of the
+        // BLOCK read, so window 2048 counted every block as an underrun and
+        // silenced it. Fill until BLOCK is actually available instead. The
+        // space guard still keeps a step wider than the free space from writing
+        // a partial hop; tone/pause write BLOCK directly, hence the guard uses
+        // BLOCK while tone (ps may be NULL there).
+        while (ring_count(s_out) < BLOCK && ring_space(s_out) >= (tone ? BLOCK : ps_hop(ps))) {
             if (tone) {
                 tone_render(block, BLOCK);
                 ring_write(s_out, block, BLOCK);
