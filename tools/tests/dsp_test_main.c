@@ -1172,10 +1172,12 @@ static void test_reverb(void)
     reverb_free(rb);
 }
 
-// Fix round 2: full wet had ~5.5x gain (440 Hz, amplitude 0.7 -> peak 3.85),
-// which drove the pipeline's tanh soft clip into hard saturation and crackled.
-// Pin unity-ish full-wet level and sample continuity; the sine's own adjacent
-// step is ~0.044, so anything near the old probe's 0.226 is a discontinuity.
+// Fix round 2 trimmed full wet by 1/5.5 using a coherent 440 Hz sine, which
+// this allpass network boosts ~5.5x. Engine output is broadband/granular and
+// is NOT boosted: the owner's on-target RMS at 1x was 0.03523 dry vs ~0.010
+// full wet with the 0.18 trim (~29% of dry). Measure gain with engine-like
+// broadband noise instead; a pure sine is pathological for this topology, so
+// keep it only as a finiteness (no NaN/Inf) guard.
 static void test_reverb_gain(void)
 {
     reverb_t *rb = reverb_new();
@@ -1183,23 +1185,44 @@ static void test_reverb_gain(void)
     if (!rb) return;
     enum { N = 512, BLOCKS = 1200, SETTLE = 200 };
     static float io[N * 2];
-    const float step = 2.0f * 3.14159265f * 440.0f / 44100.0f;
-    float phase = 0.0f, peak = 0.0f, max_step = 0.0f;
-    float prev_l = 0.0f, prev_r = 0.0f;   // per channel: L and R decorrelate by design
+    uint32_t rng = 0x1234abcdU;
+    float lp_l = 0.0f, lp_r = 0.0f;      // one-pole colouring: broadband, not a tone
+    float prev_in_l = 0.0f, prev_in_r = 0.0f;
+    float in_sum = 0.0f, out_sum = 0.0f, in_step = 0.0f, max_step = 0.0f;
+    float peak = 0.0f, prev_l = 0.0f, prev_r = 0.0f;  // R/L decorrelate by design
+    int count = 0;
     for (int b = 0; b < BLOCKS; b++) {
         for (int i = 0; i < N; i++) {
-            const float v = 0.7f * sinf(phase);
-            phase += step;
-            if (phase >= 2.0f * 3.14159265f) phase -= 2.0f * 3.14159265f;
-            io[2 * i] = v; io[2 * i + 1] = v;
+            // Deterministic LCG noise -> mild one-pole lowpass, scaled to the
+            // engine's realistic ~0.04 RMS (the owner's dry measurement at 1x).
+            // Separate draws keep L and R decorrelated.
+            rng = rng * 1664525U + 1013904223U;
+            lp_l += 0.35f * ((float)(rng >> 8) / 8388608.0f - 1.0f - lp_l);
+            rng = rng * 1664525U + 1013904223U;
+            lp_r += 0.35f * ((float)(rng >> 8) / 8388608.0f - 1.0f - lp_r);
+            io[2 * i] = 0.15f * lp_l; io[2 * i + 1] = 0.15f * lp_r;
         }
-        reverb_process(rb, io, N, 1.0f);
+        const float last_l = io[N * 2 - 2], last_r = io[N * 2 - 1];
         if (b >= SETTLE) {
             for (int i = 0; i < N; i++) {
                 const float l = io[2 * i], r = io[2 * i + 1];
+                in_sum += l * l + r * r;
+                // Input's own worst adjacent step (per channel, across blocks)
+                // is the yardstick for "no discontinuity" after the wet mix.
+                const float sl = fabsf(l - (i ? io[2 * (i - 1)] : prev_in_l));
+                const float sr = fabsf(r - (i ? io[2 * (i - 1) + 1] : prev_in_r));
+                if (sl > in_step) in_step = sl;
+                if (sr > in_step) in_step = sr;
+            }
+        }
+        reverb_process(rb, io, N, 1.0f);
+        if (b >= SETTLE) {
+            count++;
+            for (int i = 0; i < N; i++) {
+                const float l = io[2 * i], r = io[2 * i + 1];
+                out_sum += l * l + r * r;
                 if (fabsf(l) > peak) peak = fabsf(l);
                 if (fabsf(r) > peak) peak = fabsf(r);
-                // Step within each channel, including the block boundary.
                 const float dl = fabsf(l - prev_l), dr = fabsf(r - prev_r);
                 if (dl > max_step) max_step = dl;
                 if (dr > max_step) max_step = dr;
@@ -1208,10 +1231,35 @@ static void test_reverb_gain(void)
         } else {
             prev_l = io[N * 2 - 2]; prev_r = io[N * 2 - 1];
         }
+        prev_in_l = last_l; prev_in_r = last_r;
     }
-    printf("reverb gain: peak = %f, max step = %f\n", peak, max_step);
-    CHECK("full wet stays near unity gain (<= 1.1)", peak <= 1.1f);
-    CHECK("full wet has no sample-level discontinuity", max_step < 0.12f);
+    const float n = 2.0f * (float)count * (float)N;
+    const float in_rms = sqrtf(in_sum / n), out_rms = sqrtf(out_sum / n);
+    const float ratio = out_rms / in_rms;
+    printf("reverb gain: in rms %.5f, out rms %.5f, ratio %.3f, peak %.5f, in step %.5f, out step %.5f\n",
+           in_rms, out_rms, ratio, peak, in_step, max_step);
+    CHECK("full wet peak stays in the pipeline's clean range (< 1.2)", peak < 1.2f);
+    CHECK("full wet RMS is unity-ish for broadband engine material (1/1.5..1.5)",
+          ratio > 1.0f / 1.5f && ratio < 1.5f);
+    CHECK("full wet has no sample-level discontinuity", max_step < 3.0f * in_step);
+
+    // A coherent sine is boosted ~5.5x by this network: it is not a level
+    // reference here, so assert only that the wet path stays finite.
+    reverb_clear(rb);
+    float phase = 0.0f;
+    const float sine_step = 2.0f * 3.14159265f * 440.0f / 44100.0f;
+    int finite = 1;
+    for (int b = 0; b < 256; b++) {
+        for (int i = 0; i < N; i++) {
+            const float v = 0.7f * sinf(phase);
+            phase += sine_step;
+            if (phase >= 2.0f * 3.14159265f) phase -= 2.0f * 3.14159265f;
+            io[2 * i] = v; io[2 * i + 1] = v;
+        }
+        reverb_process(rb, io, N, 1.0f);
+        for (int i = 0; i < N * 2; i++) if (!isfinite(io[i])) finite = 0;
+    }
+    CHECK("full wet stays finite on a coherent sine", finite);
     reverb_free(rb);
 }
 

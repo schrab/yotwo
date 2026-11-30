@@ -723,3 +723,106 @@ spec files were left untouched; `tools/backup.sh` untouched.
    underruns and no task_wdt/reset.
 
 No hardware was flashed by this fix round.
+
+## Fix round 9 — `RB_WET_SCALE 0.6` from the controller's on-target RMS diagnostic
+
+**Status.** Code, host tests and build complete; no hardware flashed. Only
+`firmware/main/dsp/reverb.c` (`RB_WET_SCALE` + its comment) and
+`tools/tests/dsp_test_main.c` (`test_reverb_gain`) changed. Rounds 1/2/5/7/8
+stay intact: AP1 smear tap + static assert, 24 KB internal ring with the 3/4
+delay geometry and exact non-power-of-two wrap, pack-aware `frame_work` alias,
+engine-first allocation, 4 I2S DMA descriptors, amount-0 true bypass and
+clear-on-reengage, FTZ/DAZ, R68's yield, 150 ms gate, SCRB/PITC. The engine and
+UI were not touched.
+
+### On-target RMS evidence (controller, 1× stretch, reverb on)
+
+Temporary per-block RMS logging in `audio_pipeline.c` (controller instrumentation,
+uncommitted, left untouched and excluded from this commit):
+
+- amount 0.00: avg RMS 0.03523, min 0.01261, max 0.06141
+- amount 1.00: avg RMS ~0.010, min ~0.003, max ~0.030, with 52 `diag DIP`
+  events at 2-4/s (RMS dropping >50% below a moving reference) — the owner's
+  "micro drops in volume with spikes after restoring level, 3-5/second".
+- Owner: 100% wet is ~40% quieter than dry.
+
+Full wet / dry ≈ 0.010 / 0.03523 ≈ 0.28. The relative variation is inherent to
+the engine's grains and is audible mainly because the wet path is far too
+quiet. Round 2's 0.18 was calibrated with a coherent 440 Hz sine that this
+allpass network boosts ~5.5×; broadband/granular engine output is not boosted,
+so the same trim leaves full wet at ~29% of dry. `0.18 × (0.03523 / 0.010) ≈
+0.63`, so 0.6 puts full wet near unity for real material.
+
+### Change
+
+- `firmware/main/dsp/reverb.c:84-95` — `RB_WET_SCALE 0.18f` → `0.6f`. The
+  comment now records that 0.18 was sine-specific and that 0.6 is set from the
+  owner's on-target broadband RMS measurement. The scale is still applied
+  **only at the final mix** (`wet_l`/`wet_r` after each loop's delay write);
+  `RB_OUT 2.0f`, `RB_KRT 0.6f` and all loop constants are unchanged, so loop
+  character, RT60 and amount-0 bit-identical bypass are preserved.
+- `tools/tests/dsp_test_main.c` — `test_reverb_gain()` now uses deterministic
+  LCG noise through a mild one-pole lowpass (0.15 × filtered noise, L/R
+  decorrelated, ~0.04 RMS like the engine) and asserts: output peak < 1.2
+  (pipeline clean range before ×0.5), full-wet/input RMS ratio in 1/1.5..1.5,
+  and no output sample step above 3× the input's own worst step. A separate
+  256-block coherent-sine pass asserts only that every sample is finite; the
+  old ≤1.1 sine peak bound is removed because a pure sine is pathological for
+  this network.
+
+### Verification (commands + output)
+
+RED — new broadband assertions with the old 0.18 trim:
+```
+$ tools/tests/dsp_units.sh
+reverb gain: in rms 0.03991, out rms 0.00962, ratio 0.241, peak 0.04947, in step 0.09564, out step 0.02711
+FAIL: full wet RMS is unity-ish for broadband engine material (1/1.5..1.5)
+dsp units: 162 passed, 1 failed
+```
+The 0.241 host ratio matches the on-target ~0.28, confirming the cause.
+
+GREEN — 0.6 applied:
+```
+$ tools/tests/dsp_units.sh
+reverb gain: in rms 0.03991, out rms 0.03206, ratio 0.803, peak 0.16491, in step 0.09564, out step 0.09035
+ps golden: wcount = 656, mean band corr = 0.940134
+dsp units: 163 passed, 0 failed
+EXIT:0
+
+$ tools/tests/run_all.sh
+reverb gain: in rms 0.03991, out rms 0.03206, ratio 0.803, peak 0.16491, in step 0.09564, out step 0.09035
+ps golden: wcount = 656, mean band corr = 0.940134
+dsp units: 163 passed, 0 failed
+ALL PASSED
+SUITE_EXIT:0
+
+$ tools/idf.sh build
+Generated .../firmware/build/yotwo.bin
+yotwo.bin binary size 0x6b760 bytes. Smallest app partition is 0x3c0000 bytes. 0x3548a0 bytes (89%) free.
+Project build complete.
+BUILD_EXIT:0        # warning/error grep count = 0
+```
+161 → 163 checks (one new RMS-ratio assertion, one sine-finiteness assertion;
+the old sine peak/step checks were replaced). Golden correlation unchanged at
+0.940134. The build was of the working tree including the controller's
+temporary diagnostic block, which is deliberately not part of the commit; the
+size difference from round 8's 0x6b500 is that instrumentation. The
+pre-existing uncommitted plan/spec edits and `tools/backup.sh` were untouched.
+
+### Controller on-target checks (required to close this fix)
+
+1. App-only flash at `0x10000` (AGENTS.md: manual EN/RST bootloader entry,
+   never adapter 3.3 V/5 V, `--before no_reset --after no_reset`). The second
+   boot MUST still show `engine: paulstretch n4096 k8 d4` (NOT `engine: tone`,
+   no allocation-failure lines) and MUST NOT show
+   `reverb did not start (memory?); staying dry`.
+2. At stretch 1× with reverb on, the `diag rms` line at amount 1.00 should now
+   be close to the amount 0.00 baseline (~0.035 vs ~0.010 before), i.e. 1× wet
+   level comparable to dry, without full-scale clipping or crackle.
+3. The `diag DIP` events should be substantially reduced from the 52 events
+   logged with 0.18 (the level variation is inherent to the grains; the point
+   is that it is no longer amplified by a ~3.5× too-quiet wet path). Listen at
+   amount 0 / 0.3 / 1, live and frozen, with the pitch shifter on and off;
+   10 s stats lines must still show underruns 0 and no task_wdt/reset.
+
+No hardware was flashed by this fix round.

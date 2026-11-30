@@ -81,16 +81,20 @@ _Static_assert(AP1_HEAD <= AP1_LEN - 1, "AP1 head write escapes its slice");
 _Static_assert(RB_RING - 1 + DEL2_BASE + (int)(RB_READ + RB_DEPTH) + 1 < 2 * RB_RING,
                "reverb tap arithmetic exceeds the wrap range");
 
-// Full-wet output trim. Host probe (original C, 512-frame blocks, 440 Hz sine,
-// 4000 blocks, amplitude 0.2 -> peak 1.0939 and 0.7 -> peak 3.8539) measured
-// ~5.5x gain on the wet path; the pipeline's x0.5 then 0.7*tanh(v/0.7) clip
-// saturates on that peak and crackles (owner: worse at full wet). Trim ONLY
-// the two wet outputs at the final mix: RB_OUT's 2.0 makeup and RB_KRT's 0.6
-// feedback live inside the loops and set their level and RT60 (~1.1 s after
-// round 5's 3/4 scaling), so changing them would alter the reverb's character;
-// a post-loop scale leaves loop behaviour untouched and bypass at amount 0
-// stays bit-identical.
-#define RB_WET_SCALE 0.18f    // 1/5.5: full wet ~= unity against the dry signal
+// Full-wet output trim, applied ONLY at the final mix: RB_OUT's 2.0 makeup and
+// RB_KRT's 0.6 feedback live inside the loops and set their level and RT60
+// (~1.1 s after round 5's 3/4 scaling), so changing them would alter the
+// reverb's character. A post-loop scale leaves loop behaviour untouched and
+// amount-0 bypass stays bit-identical.
+// Round 2 calibrated 0.18 (= 1/5.5) with a coherent 440 Hz sine, which this
+// allpass network boosts ~5.5x (host probe: amplitude 0.7 -> peak 3.8539,
+// enough to saturate the pipeline's x0.5 -> 0.7*tanh(v/0.7) clip and crackle).
+// Real engine material is broadband/granular and is NOT boosted: the owner's
+// on-target RMS at 1x was 0.03523 dry vs ~0.010 at full wet with 0.18 (~29% of
+// dry), matching the host broadband probe's 0.241 ratio. 0.18 x (0.035/0.010)
+// ~= 0.63, so 0.6 puts full wet near unity for the material the engine actually
+// produces; a coherent sine is deliberately not the level reference here.
+#define RB_WET_SCALE 0.6f     // owner's on-target broadband RMS ratio, not the sine probe
 
 #define RB_SMEAR_OFF   49.0f   // AP1 smear tap centre, in frames (65 * 3/4)
 #define RB_SMEAR_DEPTH 44.0f   // LFO excursion, in frames: pos 5..93 (59 * 3/4)
