@@ -90,7 +90,8 @@ static void pipeline_task(void *arg)
         }
     }
     static const ps_alloc_t mem = { .alloc = dsp_malloc_psram, .release = dsp_free };
-    int cur_n = 4096;   // the selftest left these tables live
+    int cur_n = 4096;   // the selftest left these tables live; R68 owner-verified
+                        // crackle-free at 4096 and 8192 once the per-hop stall is gone
     ps_t *ps = NULL;
     if (s_in) {
         const ps_cfg_t cfg = { .n = cur_n, .k = 8, .decim = 4, .channels = PS_MONO ? 1 : 2, .sample_rate = FS };
@@ -112,9 +113,11 @@ static void pipeline_task(void *arg)
     }
     bool tone = ps == NULL;
     float stretch = runtime_take_stretch();
-    ESP_LOGI(TAG, "engine: %s", tone ? "tone" : "paulstretch n4096 k8 d4");
+    if (tone) ESP_LOGI(TAG, "engine: tone");
+    else ESP_LOGI(TAG, "engine: paulstretch n%d k8 d4", cur_n);
 
     TickType_t last_log = xTaskGetTickCount();
+    TickType_t last_yield = last_log;
     for (;;) {
         // Keep the output ring above its watermark, then emit one block to the I2S.
         while (ring_space(s_out) > OUT_FRAMES - HIGH_WATER) {
@@ -219,7 +222,11 @@ static void pipeline_task(void *arg)
                 const int hop = ps_step(ps, hopbuf);
                 const uint32_t dt = esp_cpu_get_cycle_count() - t0;
                 if ((int)dt > s_cycles_max) s_cycles_max = (int)dt;
-                if ((int)dt > 2400000) vTaskDelay(1);   // a step overrunning ~10 ms yields core 1 for a tick — IDLE1 and the watchdog stay honest
+                // R68: the per-analysis-hop vTaskDelay(1) lived here and WAS the
+                // crackle — a 10 ms stall ~20x/s, longer than one 23.2 ms DMA
+                // descriptor when stacked on the step. Yielding once a second
+                // below keeps IDLE1 (task_wdt) and the UI alive without the
+                // near-continuous stall.
 #if PS_MONO
                 if (hop) {
                     // both allpass chains run the same mono hop, width 1 — the
@@ -256,6 +263,14 @@ static void pipeline_task(void *arg)
             pcm[i] = (int16_t)(v * 32767.0f);
         }
         board_audio_write(pcm, sizeof(pcm));     // blocking: this is the clock
+
+        // R68: one short sleep per second keeps IDLE1 (and its task_wdt check)
+        // alive. The removed per-hop sleep was the crackle; this cadence is
+        // 20x sparser and sits inside the 185 ms DMA cushion.
+        if (xTaskGetTickCount() - last_yield >= pdMS_TO_TICKS(1000)) {
+            last_yield = xTaskGetTickCount();
+            vTaskDelay(1);
+        }
 
         if (xTaskGetTickCount() - last_log >= pdMS_TO_TICKS(10000)) {
             last_log = xTaskGetTickCount();

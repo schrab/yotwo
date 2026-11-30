@@ -207,7 +207,10 @@ void ui_init(QueueHandle_t events)
 {
     draw();
     if (events) {
-        xTaskCreatePinnedToCore(ui_task, "ui", 4096, events, 3, NULL, 1);
+        // R68: core 1 belongs to the prio-23 audio task, which no longer sleeps
+        // per analysis hop — a UI there would be starved whenever it runs flat
+        // out. Core 0 only has the feeder and input at prio 3/4 and stays idle.
+        xTaskCreatePinnedToCore(ui_task, "ui", 4096, events, 3, NULL, 0);
     } else {
         ESP_LOGW(TAG, "no controls: the UI will not respond");
     }
