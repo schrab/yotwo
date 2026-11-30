@@ -791,10 +791,14 @@ static void test_ps_alias_engine(void)
     }
     CHECK("alias pitch-0 window collected", filled == 4096);
     const uint64_t h0 = fnv1a_floats(acc, 4096);
-    printf("ps alias: pitch-0 fnv = %016llx (pre-change 7ab19df47ee9ada3)\n",
+    // Baseline re-captured after PS_LUT 512 -> 256: the random phase index wraps
+    // with (PS_LUT - 1), so a smaller table draws different (but equally random)
+    // phases and the bit-exact output legitimately changes. This hash still pins
+    // the current pitch-0 path against any future alias/remap/phase regression.
+    printf("ps alias: pitch-0 fnv = %016llx (LUT-256 baseline 7dd3c6a3772f4f97)\n",
            (unsigned long long)h0);
-    CHECK("pitch 0 output is bit-identical to the pre-change engine",
-          h0 == 0x7ab19df47ee9ada3ULL);
+    CHECK("pitch 0 output is bit-identical to the LUT-256 engine",
+          h0 == 0x7dd3c6a3772f4f97ULL);
     ps_set_pitch(ps, 12);
     const int peak = peak_bin(ps, 8, 4096);
     printf("ps alias: +12 peak = %d (pre-change 198)\n", peak);

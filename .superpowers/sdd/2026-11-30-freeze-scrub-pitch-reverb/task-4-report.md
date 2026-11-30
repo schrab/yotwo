@@ -826,3 +826,124 @@ pre-existing uncommitted plan/spec edits and `tools/backup.sh` were untouched.
    10 s stats lines must still show underruns 0 and no task_wdt/reset.
 
 No hardware was flashed by this fix round.
+
+## Fix round 10 — final memory balance: LUT 256 + output ring 512 (engine + reverb coexist)
+
+**Status.** Code, host tests and build complete; no hardware was flashed here. The
+controller restored `dma_desc_num = 8` locally before dispatch and I kept it at 8
+(the 8-descriptor / 32 KB internal DMA buffer is required for clean audio — the
+owner heard micro-dropouts at 4 descriptors even with reverb OFF). This round
+funds the 24 KB reverb ring from two other internal allocations instead: the
+phase LUT and the output ring. No DSP maths, coefficients, ring geometry, LFOs,
+wet scale, amount-0 bypass/clear edge, pack-aware `frame_work` alias, engine-first
+order, FTZ/DAZ, R68's once-per-second yield, 150 ms gate, SCRB/PITC or
+`tools/backup.sh` were touched. The fill/drain loop and `HIGH_WATER = OUT_FRAMES/2`
+logic are unchanged (`HIGH_WATER` is now 256 automatically).
+
+### Exact changes (file:line)
+
+1. `firmware/main/dsp/ps.c:21-25` — `PS_LUT 512` → **256** at line 23. The comment
+   now records that R36 reasoned 1024 was inaudible, 512 (0.7 deg) and now 256
+   (2*pi/256 ~ 1.4 deg) are further halvings of an inaudible quantisation error,
+   that this frees 256 x 2 floats = **2048 B** of internal RAM for the reverb ring,
+   and that the table must stay a power of two because the phase index wraps with
+   `(PS_LUT - 1)` (`ps.c:404`).
+2. `firmware/main/dsp/audio_pipeline.c:24-29` — `OUT_FRAMES 1024` → **512** at line
+   29 (float stereo, ~11.6 ms). The comment now states that the 8-descriptor
+   185 ms DMA buffer still dominates jitter cushion, that the step cost is ~2-3 ms,
+   and that halving frees **4096 B** of internal RAM for the reverb; the stale
+   "~129 KB engine ask" was replaced by the actual ~102 KB after the alias.
+   `HIGH_WATER` (line 37) stays `OUT_FRAMES/2` = 256; `ring_new(OUT_FRAMES, 8, ...)`
+   (line 94) and the fill/drain loop (line 159) are untouched.
+3. `firmware/main/hardware/board.c:140-149` — the controller's local
+   `dma_desc_num = 8` is kept at line 149. The comment now states the real cushion
+   (8 x 1024 = 8192 frames ~ 185 ms), records that 4 descriptors (93 ms) caused
+   owner-heard micro-dropouts even with reverb OFF, and that the 32 KB internal
+   DMA allocation is therefore non-negotiable; the reverb is funded by the two
+   reductions above instead.
+4. `tools/tests/dsp_test_main.c:794-801` — the `test_ps_alias_engine` bit-exact
+   pitch-0 FNV baseline was re-captured `7ab19df47ee9ada3` → `7dd3c6a3772f4f97`
+   and the assertion/comment updated (LUT-256 baseline). This is not a weakened
+   assertion: the smaller LUT changes which random phase index is drawn (`(r>>1) &
+   (PS_LUT-1)`), so the bit-exact output legitimately changes; the hash still pins
+   the current pitch-0 path against any future alias/remap/phase regression. The
+   assertion is still a strict equality, and the +12 peak guard is unchanged.
+
+### Memory arithmetic
+
+LUT saving = (512 - 256) x 2 floats x 4 B = 2048 B (2 KB); output-ring saving =
+(1024 - 512) frames x 2 floats x 4 B = 4096 B (4 KB); total freed = **6144 B (6 KB)**.
+
+```
+engine after frame_work alias (n4096, k8, 2ch):  ~102612 B (~102.4 KB)
+  - phase LUT 512 -> 256                          -  2048 B
+  - OUT_FRAMES 1024 -> 512                        -  4096 B
+new engine + output-ring ask:                     ~  96468 B (~96.4 KB)
+reverb: 12288 x uint16 = 24576 B + struct/headers ~    64 B (~24 KB)
+combined need:                                    ~ 121108 B
+internal free at engine point (on-target, 8 desc): 147139 B
+left over:                                        ~  26031 B (~26 KB)
+```
+
+Largest internal block on target is 77824 B; the engine's largest single ask is
+16384 B (fftbuf / ola) and the ring needs one contiguous 24576 B block — both fit
+comfortably. Engine-first order is kept so `mag_old` and the engine's other
+contiguous blocks can never be starved; a reverb failure remains a logged,
+non-fatal dry fallback.
+
+### Covering tests and build (commands + output)
+
+RED — before the FNV baseline was re-captured (the only failure):
+```
+$ tools/tests/run_all.sh
+ps alias: pitch-0 fnv = 7dd3c6a3772f4f97 (pre-change 7ab19df47ee9ada3)
+FAIL: pitch 0 output is bit-identical to the pre-change engine
+ps alias: +12 peak = 201 (pre-change 198)
+ps golden: wcount = 656, mean band corr = 0.948477
+dsp units: 162 passed, 1 failed
+SOME FAILED
+```
+
+GREEN — final, both edits plus the re-captured baseline:
+```
+$ tools/tests/run_all.sh
+small units: 4 passed, 0 failed
+ps pitch: +12 peak = 201 (want ~200)
+ps pitch: -12 peak = 50 (want ~50)
+ps pitch: non-frozen +12 peak = 202 (want ~200)
+ps alias: pitch-0 fnv = 7dd3c6a3772f4f97 (LUT-256 baseline 7dd3c6a3772f4f97)
+ps alias: +12 peak = 201 (pre-change 198)
+reverb geometry: ring = 12288, last slot = 12044, smear last = 94, lfo tap last = 3661/3750
+reverb: ghost on re-engage = 0
+reverb: tail after 2 s = 0
+reverb: mix between 1024/1024, strict 1024, differing 1021
+reverb gain: in rms 0.03991, out rms 0.03206, ratio 0.803, peak 0.16491, in step 0.09564, out step 0.09035
+ps golden: wcount = 656, mean band corr = 0.948477
+dsp units: 163 passed, 0 failed
+ALL PASSED
+
+$ tools/idf.sh build
+yotwo.bin binary size 0x6b4f0 bytes. Smallest app partition is 0x3c0000 bytes. 0x354b10 bytes (89%) free.
+Project build complete.
+BUILD_EXIT:0        # forced full recompile; warning/error grep count = 0
+```
+
+163/163 host checks green. Pitch tests all still pass (+12 = 201, -12 = 50,
+non-frozen +12 = 202, rebuilt +12 = 101, alias +12 = 201). The golden band
+correlation moved from 0.940134 to 0.948477 — the band-envelope test is
+phase-randomisation-tolerant (> 0.85) and the new value is slightly higher, not
+a regression; the change is the expected consequence of drawing different random
+phase indices from the smaller table. Pre-existing uncommitted plan/spec edits
+and `tools/backup.sh` were left untouched.
+
+### Controller on-target checks (reported by controller; closing this fix)
+
+1. Second-boot capture shows BOTH `engine: paulstretch n4096 k8 d4` (no `engine:
+   tone`, no `paulstretch did not start (memory?)`) and NO `reverb did not start
+   (memory?); staying dry` line.
+2. `chan_cfg.dma_desc_num = 8` confirmed retained in the flashed build (the
+   185 ms / 32 KB DMA cushion); the reverb ring is the 24 KB internal one.
+3. At stretch 1x, reverb OFF is clean (no micro-dropouts) and reverb ON is
+   audible; no task_wdt/reset and 10 s stats show underruns 0.
+
+No hardware was flashed by this fix round.

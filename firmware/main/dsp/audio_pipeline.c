@@ -21,10 +21,12 @@
 static const char *TAG = "audio";
 
 #define FS 44100
-// 1024 frames = 23 ms of jitter cushion on top of the 185 ms DMA buffer; with
-// the hot state fully internal the steps run ~2-3 ms, so the cushion is ample.
-// Also frees heap for the engine's ~129 KB internal ask (pre-authorised lever).
-#define OUT_FRAMES 1024            // float stereo; ~23 ms
+// 512 frames = ~11.6 ms of jitter cushion on top of the 8-descriptor 185 ms
+// DMA buffer, which still dominates; with the hot state fully internal the
+// steps run ~2-3 ms. Halved from 1024 to free 4096 B of internal RAM for the
+// reverb's 24 KB ring (the old ~129 KB engine ask is stale — the pack-aware
+// frame_work alias brought it to ~102 KB).
+#define OUT_FRAMES 512             // float stereo; ~11.6 ms
 #define BLOCK 512                  // frames per i2s_channel_write: one full engine hop per
                                    // driver-lock take. R65's listening ladder, final: 64
                                    // crackled, 256 audibly better, 512 now affordable —

@@ -18,10 +18,11 @@
 #define PS_LOGE(...) do { } while (0)
 #endif
 
-// Phase look-up entries. 1024, not more: the phases are random anyway, so
-// 2π/1024 ≈ 0.35° quantisation is inaudible — half the table for free.
-#define PS_LUT 512   // random phases: 2*pi/512 ~ 0.7 deg quantisation, inaudible (R36's
-                     // 1024->512 step halves the internal ask to fund BLOCK 512 writes)
+// Phase look-up entries. R36 reasoned 1024 was already inaudible; 512 (0.7
+// deg) and now 256 (1.4 deg) are further halvings of an inaudible error.
+#define PS_LUT 256   // random phases: 2*pi/256 ~ 1.4 deg quantisation, inaudible (R36
+                     // reasoned 1024 was inaudible; 512 -> 256 frees 2048 B for reverb;
+                     // power of two required: index wraps with (PS_LUT - 1))
 
 struct ps_t {
     ps_cfg_t cfg;
