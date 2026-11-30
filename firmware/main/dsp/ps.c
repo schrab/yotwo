@@ -43,6 +43,7 @@ struct ps_t {
         bool have_prev;   // mag_old holds a real frame (seeded at the first analysis)
         float *frame_work;   // n/2+1 bins, internal: tilt+floor scratch for the phase loop
         int d;         // hops left before the next analysis
+        int scrub_applied;  // last playhead offset analysed; -1 forces the first one
         float acc;     // input frames owed until the next analysis
     } ch[2];
     int nch;
@@ -130,6 +131,7 @@ ps_t *ps_new(const ps_cfg_t *cfg, const ps_alloc_t *mem)
         // seeds it (see ps_step), so it needs no zeroing.
         memset(ch->mag_new, 0, bins * sizeof(float));
         ch->d = 0;
+        ch->scrub_applied = -1;    // analyse once on the first frozen step if needed
         ch->acc = (float)cfg->n;   // the first analysis needs a full window
     }
     return ps;
@@ -182,12 +184,16 @@ void ps_set_tone(ps_t *ps, float v)
     ps->tone = v;
 }
 
-// Inert in this task: store the clamped request only. Tasks 2 and 3 read these
-// fields in the frozen analysis/synthesis paths; nothing here touches audio yet.
 void ps_set_scrub(ps_t *ps, int frames)
 {
     if (frames < 0) frames = 0;
     if (frames > ps->cfg.n) frames = ps->cfg.n;
+    // Only captured history may be played back: before the 2n ring fills, the
+    // oldest full window starts at hist_w - n. Both channels are fed together,
+    // so channel 0's watermark is the shared bound (R1).
+    int max_back = ps->ch[0].hist_w - ps->cfg.n;
+    if (max_back < 0) max_back = 0;
+    if (frames > max_back) frames = max_back;
     ps->scrub = frames;
 }
 
@@ -235,33 +241,57 @@ static uint32_t rng_next(uint32_t *s)   // used by the Task 10 phase generator
     return *s = x;
 }
 
+// Window × half-stored Hann → FFT → magnitudes, shared by the normal and the
+// frozen-scrub paths. `offset` is how many frames *behind* the newest full
+// window to look. It is clamped to the written history here as a second line of
+// defence (ps_set_scrub already clamps on the way in): a freeze seconds after
+// boot must never read the zero-filled tail of the 2n ring (R1).
+static void analyse(ps_t *ps, struct chan *ch, int offset, float *dst)
+{
+    const int n = ps->cfg.n, ring = 2 * n;
+    const int bins = n / 2 + 1;
+    if (ch->hist_w < n) { memset(dst, 0, (size_t)bins * sizeof(float)); return; }
+    int back = offset < 0 ? 0 : offset;
+    const int max_back = ch->hist_w - n;
+    if (back > max_back) back = max_back;
+    const int start = (ch->hist_pos - n - back + ring) % ring;
+    for (int i = 0; i < n; i++) {
+        const int wi = i <= n / 2 ? i : n - i;   // w[n-i] = w[i] mirror
+        ps->fftbuf[i] = ch->hist[(start + i) % ring] * ps->win[wi];
+    }
+    fft_forward(ps->fftbuf, n);
+    dst[0] = fabsf(ps->fftbuf[0]);       // DC
+    dst[n / 2] = fabsf(ps->fftbuf[1]);   // Nyquist
+    for (int k = 1; k < n / 2; k++) {
+        dst[k] = sqrtf(ps->fftbuf[2 * k] * ps->fftbuf[2 * k] +
+                       ps->fftbuf[2 * k + 1] * ps->fftbuf[2 * k + 1]);
+    }
+}
+
 int ps_step(ps_t *ps, float *out)
 {
     const int n = ps->cfg.n, hop = ps_hop(ps);
 
     for (int c = 0; c < ps->nch; c++) {
         struct chan *ch = &ps->ch[c];
-        if (ch->d == 0 && !ps->frozen) {
-            if (ch->hist_w < n) return 0;   // only before the first fill
-            // Analysis: the last n samples, windowed, FFT'd, magnitudes kept.
-            const int start = (ch->hist_pos - n + 2 * n) % (2 * n);
-            for (int i = 0; i < n; i++) {
-                const int wi = i <= n / 2 ? i : n - i;   // w[n-i] = w[i] mirror
-                ps->fftbuf[i] = ch->hist[(start + i) % (2 * n)] * ps->win[wi];
+        if (ps->frozen) {
+            // A new playhead offset re-analyses the selected window once, on the
+            // next hop only: no mag rotation, no d change, no blend. mag_old is
+            // deliberately left alone (frozen synthesis reads mag_new alone).
+            if (ch->scrub_applied != ps->scrub) {
+                analyse(ps, ch, ps->scrub, ch->mag_new);
+                ch->scrub_applied = ps->scrub;
             }
-            fft_forward(ps->fftbuf, n);
+        } else if (ch->d == 0) {
+            if (ch->hist_w < n) return 0;   // only before the first fill
             // Rotate the magnitude buffers: the frame being computed takes the oldest
             // buffer; the previous newest stays as the interpolation partner.
             float *dst = ch->mag_old;
             ch->mag_old = ch->mag_new;
             ch->mag_new = dst;
-            ch->mag_new[0] = fabsf(ps->fftbuf[0]);       // DC
-            ch->mag_new[n / 2] = fabsf(ps->fftbuf[1]);   // Nyquist
-            for (int k = 1; k < n / 2; k++) {
-                ch->mag_new[k] = sqrtf(ps->fftbuf[2 * k] * ps->fftbuf[2 * k] +
-                                       ps->fftbuf[2 * k + 1] * ps->fftbuf[2 * k + 1]);
-            }
+            analyse(ps, ch, 0, ch->mag_new);
             ch->d = ps->cfg.decim;
+            ch->scrub_applied = ps->scrub;
             if (!ch->have_prev) {
                 // the first analysis has no older frame to crossfade out of:
                 // seed mag_old with the fresh frame so the first decim period

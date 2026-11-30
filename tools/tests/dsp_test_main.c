@@ -512,6 +512,91 @@ static void test_ps_freeze_decim(void)
     ps_free(pa); ps_free(pb);
 }
 
+// Task 2: the frozen playhead must move the analysis window through the captured
+// history. Peaks are measured on 4096 accumulated output frames (8 hops) so the
+// phase-randomised grain's spectral envelope resolves the two input tones. The
+// brief's 2048+2048-frame setup fills exactly one window, so its scrub range is
+// zero under the required hist_w-n clamp — use a full 2n history with two clean
+// 4096-frame tone regions instead; R1's early-freeze case uses a partial history.
+static int scrub_peak_bin(ps_t *ps, int settle)
+{
+    static float hop[512 * 2], acc[4096];
+    for (int i = 0; i < settle; i++) ps_step(ps, hop);   // flush the OLA
+    int filled = 0;
+    while (filled < 4096) {
+        const int h = ps_step(ps, hop);
+        if (!h) break;
+        for (int j = 0; j < h && filled < 4096; j++) acc[filled++] = hop[2 * j];
+    }
+    if (filled < 4096) return -1;
+    fft_forward(acc, 4096);
+    int best = 1;
+    for (int k = 2; k < 2048; k++) {
+        const float e = acc[2 * k] * acc[2 * k] + acc[2 * k + 1] * acc[2 * k + 1];
+        const float be = acc[2 * best] * acc[2 * best] + acc[2 * best + 1] * acc[2 * best + 1];
+        if (e > be) best = k;
+    }
+    return best;
+}
+
+static void feed_tone(ps_t *ps, int bin, int frames)
+{
+    static float in[6144 * 2];
+    for (int i = 0; i < frames; i++) {
+        const float v = 0.4f * sinf(2.0f * 3.14159265f * bin * i / 4096.0f);
+        in[2 * i] = v; in[2 * i + 1] = v;
+    }
+    ps_feed(ps, in, frames);
+}
+
+static void test_ps_scrub(void)
+{
+    const ps_cfg_t cfg = { .n = 4096, .k = 8, .decim = 4, .channels = 2, .sample_rate = 44100 };
+    const ps_alloc_t mem = { .alloc = malloc, .release = free };
+    static float hop[512 * 2];
+
+    ps_t *ps = ps_new(&cfg, &mem);
+    CHECK("scrub engine allocs", ps != NULL);
+    if (!ps) return;
+    // Full 2n history: frames 0..4095 hold bin 100, 4096..8191 hold bin 300.
+    feed_tone(ps, 100, 4096);
+    feed_tone(ps, 300, 4096);
+    for (int i = 0; i < 8; i++) ps_step(ps, hop);   // warm up: analyse + fill the OLA
+    ps_set_freeze(ps, true);
+
+    int peak = scrub_peak_bin(ps, 8);
+    printf("ps scrub: peak at scrub 0 = %d (want ~300)\n", peak);
+    CHECK("frozen at scrub 0 plays the most recent window (bin 300)", abs(peak - 300) <= 3);
+
+    ps_set_scrub(ps, 4096);
+    peak = scrub_peak_bin(ps, 8);
+    printf("ps scrub: peak at scrub n = %d (want ~100)\n", peak);
+    CHECK("scrub n moves the peak to the oldest window (bin 100)", abs(peak - 100) <= 3);
+
+    ps_set_scrub(ps, 100000);
+    CHECK("scrub clamps high to n", ps_scrub(ps) == cfg.n);
+    ps_set_scrub(ps, -1);
+    CHECK("scrub clamps low to 0", ps_scrub(ps) == 0);
+    ps_free(ps);
+
+    // R1: a freeze seconds after boot has hist_w == 6144 > n; a 4096 request
+    // must clamp to hist_w - n == 2048 and still read written history, not the
+    // zero-filled tail. A constant tone makes any valid window peak near bin
+    // 100, so an unclamped read into the zeroed tail would show up as silence.
+    ps_t *early = ps_new(&cfg, &mem);
+    CHECK("early-freeze engine allocs", early != NULL);
+    if (!early) return;
+    feed_tone(early, 100, 6144);
+    for (int i = 0; i < 8; i++) ps_step(early, hop);
+    ps_set_freeze(early, true);
+    ps_set_scrub(early, 4096);
+    CHECK("early freeze clamps scrub to hist_w - n", ps_scrub(early) == 2048);
+    peak = scrub_peak_bin(early, 8);
+    printf("ps scrub: early-freeze peak = %d (want ~100)\n", peak);
+    CHECK("early freeze still plays written history (bin 100)", abs(peak - 100) <= 3);
+    ps_free(early);
+}
+
 // Task 1 (freeze/scrub/pitch/reverb plan): the new control slots start inert.
 // Runtime defaults must read zero and report "unchanged" on the first take; the
 // engine setters must store clamped values even though they have no DSP effect yet.
@@ -549,6 +634,11 @@ static void test_new_control_defaults(void)
     CHECK("fresh ps scrub is 0", ps_scrub(ps) == 0);
     CHECK("fresh ps pitch is 0", ps_pitch(ps) == 0);
 
+    // Task 2 tightens the upper clamp to hist_w - n: the n bound is reachable
+    // only after a full 2n history has been captured.
+    static float in[4096 * 2];
+    memset(in, 0, sizeof(in));
+    ps_feed(ps, in, 2 * cfg.n);
     ps_set_scrub(ps, -5);
     CHECK("scrub clamps below 0", ps_scrub(ps) == 0);
     ps_set_scrub(ps, cfg.n + 1);
@@ -756,6 +846,7 @@ int main(int argc, char **argv)
     test_ps_params();
     test_ps_freeze_decim();
     test_new_control_defaults();
+    test_ps_scrub();
     test_decor();
     test_ps_golden(argc > 1 ? argv[1] : "tools/tests/testdata");
     printf("dsp units: %d passed, %d failed\n", pass, fail);

@@ -36,6 +36,7 @@ static float s_tone;           // engine default: no magnitude floor
 static int s_volume = 60;      // matches pipeline_task's boot level
 static int s_track = 1;        // 1-based track number, shown and handed to the feeder
 static int s_pitch;            // semitones, UI mirror; the engine slot is inert until Task 3
+static int s_scrub;            // frames, UI mirror of the frozen playhead (Task 2)
 static float s_reverb;         // 0..1, UI mirror; the engine slot is inert until Task 4
 static bool s_battery_view;    // the power press's overlay; any knob event clears it (R58)
 
@@ -137,11 +138,23 @@ static void ui_task(void *arg)
         case UI_EV_L_TURN: {
             s_battery_view = false;   // any knob event returns to the param screen
             const int d = L_SIGN * ev.delta;
-            int i = s_stretch_idx + d;
-            if (i < 0) i = 0;
-            if (i >= (int)STRETCH_N) i = STRETCH_N - 1;
-            s_stretch_idx = i;
-            runtime_set_stretch((float)STRETCH[s_stretch_idx]);
+            if (runtime_frozen()) {
+                // Frozen: walk the playhead through the captured phrase, 128
+                // frames (≈2.9 ms at 44.1 kHz) per detent. The engine tightens
+                // this to hist_w - n on an early freeze.
+                const int n = WINDOW[s_window_idx];
+                int v = s_scrub + 128 * d;
+                if (v < 0) v = 0;
+                if (v > n) v = n;
+                s_scrub = v;
+                runtime_set_scrub(v);
+            } else {
+                int i = s_stretch_idx + d;
+                if (i < 0) i = 0;
+                if (i >= (int)STRETCH_N) i = STRETCH_N - 1;
+                s_stretch_idx = i;
+                runtime_set_stretch((float)STRETCH[s_stretch_idx]);
+            }
             break;
         }
         case UI_EV_R_TURN: {
@@ -216,6 +229,7 @@ static void ui_task(void *arg)
             } else {
                 s_param = s_saved_param;
                 s_pitch = 0;
+                s_scrub = 0;
                 runtime_set_pitch(0);
                 runtime_set_scrub(0);
             }

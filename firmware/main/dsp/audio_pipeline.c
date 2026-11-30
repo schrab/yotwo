@@ -197,6 +197,11 @@ static void pipeline_task(void *arg)
                 } else if (runtime_take_freeze()) {
                     ps_set_freeze(ps, !ps_is_frozen(ps));
                 }
+                // A left-turn while frozen lands a new playhead offset; ps_step
+                // re-runs one FFT on the next hop only, not on every hop.
+                bool scrub_changed;
+                const int scrub = runtime_take_scrub(&scrub_changed);
+                if (scrub_changed) ps_set_scrub(ps, scrub);
                 // spread/tone apply only when the knobs moved them (seq-compare):
                 // ps_set_spread recomputes the whole tilt table, never per step
                 bool changed;
