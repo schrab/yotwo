@@ -512,26 +512,25 @@ static void test_ps_freeze_decim(void)
     ps_free(pa); ps_free(pb);
 }
 
-// Task 2: the frozen playhead must move the analysis window through the captured
-// history. Peaks are measured on 4096 accumulated output frames (8 hops) so the
-// phase-randomised grain's spectral envelope resolves the two input tones. The
-// brief's 2048+2048-frame setup fills exactly one window, so its scrub range is
-// zero under the required hist_w-n clamp — use a full 2n history with two clean
-// 4096-frame tone regions instead; R1's early-freeze case uses a partial history.
-static int scrub_peak_bin(ps_t *ps, int settle)
+// Peak bin of `n` accumulated mono output frames (settle first so the OLA holds
+// only the current grain). Shared by the scrub and pitch suites; `n` is the FFT
+// / analysis size (4096 normally, 2048 in the window-rebuild check). Peaks are
+// measured on a full window of accumulated frames so the phase-randomised
+// grain's spectral envelope resolves the tones.
+static int peak_bin(ps_t *ps, int settle, int n)
 {
     static float hop[512 * 2], acc[4096];
     for (int i = 0; i < settle; i++) ps_step(ps, hop);   // flush the OLA
     int filled = 0;
-    while (filled < 4096) {
+    while (filled < n) {
         const int h = ps_step(ps, hop);
         if (!h) break;
-        for (int j = 0; j < h && filled < 4096; j++) acc[filled++] = hop[2 * j];
+        for (int j = 0; j < h && filled < n; j++) acc[filled++] = hop[2 * j];
     }
-    if (filled < 4096) return -1;
-    fft_forward(acc, 4096);
+    if (filled < n) return -1;
+    fft_forward(acc, n);
     int best = 1;
-    for (int k = 2; k < 2048; k++) {
+    for (int k = 2; k < n / 2; k++) {
         const float e = acc[2 * k] * acc[2 * k] + acc[2 * k + 1] * acc[2 * k + 1];
         const float be = acc[2 * best] * acc[2 * best] + acc[2 * best + 1] * acc[2 * best + 1];
         if (e > be) best = k;
@@ -549,6 +548,11 @@ static void feed_tone(ps_t *ps, int bin, int frames)
     ps_feed(ps, in, frames);
 }
 
+// Task 2: the frozen playhead must move the analysis window through the captured
+// history. The brief's 2048+2048-frame setup fills exactly one window, so its
+// scrub range is zero under the required hist_w-n clamp — use a full 2n history
+// with two clean 4096-frame tone regions instead; R1's early-freeze case uses a
+// partial history.
 static void test_ps_scrub(void)
 {
     const ps_cfg_t cfg = { .n = 4096, .k = 8, .decim = 4, .channels = 2, .sample_rate = 44100 };
@@ -564,12 +568,12 @@ static void test_ps_scrub(void)
     for (int i = 0; i < 8; i++) ps_step(ps, hop);   // warm up: analyse + fill the OLA
     ps_set_freeze(ps, true);
 
-    int peak = scrub_peak_bin(ps, 8);
+    int peak = peak_bin(ps, 8, 4096);
     printf("ps scrub: peak at scrub 0 = %d (want ~300)\n", peak);
     CHECK("frozen at scrub 0 plays the most recent window (bin 300)", abs(peak - 300) <= 3);
 
     ps_set_scrub(ps, 4096);
-    peak = scrub_peak_bin(ps, 8);
+    peak = peak_bin(ps, 8, 4096);
     printf("ps scrub: peak at scrub n = %d (want ~100)\n", peak);
     CHECK("scrub n moves the peak to the oldest window (bin 100)", abs(peak - 100) <= 3);
 
@@ -591,10 +595,95 @@ static void test_ps_scrub(void)
     ps_set_freeze(early, true);
     ps_set_scrub(early, 4096);
     CHECK("early freeze clamps scrub to hist_w - n", ps_scrub(early) == 2048);
-    peak = scrub_peak_bin(early, 8);
+    peak = peak_bin(early, 8, 4096);
     printf("ps scrub: early-freeze peak = %d (want ~100)\n", peak);
     CHECK("early freeze still plays written history (bin 100)", abs(peak - 100) <= 3);
     ps_free(early);
+}
+
+// Task 3 (owner R5): pitch is a live, general-synthesis-path spectral remap. It
+// transposes the emitted grain without changing the hop, on frozen AND non-frozen
+// playback, and survives a window rebuild when re-applied from the runtime mirror.
+// Peaks are measured in the emitted audio (fftbuf is synthesis scratch), never
+// in ps_mags — analysis is deliberately left untouched.
+static void test_ps_pitch_shift(void)
+{
+    const ps_cfg_t cfg = { .n = 4096, .k = 8, .decim = 4, .channels = 2, .sample_rate = 44100 };
+    const ps_alloc_t mem = { .alloc = malloc, .release = free };
+    static float hop[512 * 2];
+
+    ps_t *ps = ps_new(&cfg, &mem);
+    CHECK("pitch engine allocs", ps != NULL);
+    if (!ps) return;
+    // One window of a bin-100 tone, held constant through the whole frozen half.
+    feed_tone(ps, 100, 4096);
+    for (int i = 0; i < 8; i++) ps_step(ps, hop);   // warm up: analyse + fill the OLA
+    ps_set_freeze(ps, true);
+
+    // (a) baseline: the emitted peak sits at the tone's bin.
+    int peak = peak_bin(ps, 8, 4096);
+    printf("ps pitch: baseline peak = %d (want ~100)\n", peak);
+    CHECK("pitch baseline peak is at bin 100", abs(peak - 100) <= 3);
+
+    // (b) +12 semitones doubles the frequency bin; hop / time are untouched.
+    ps_set_pitch(ps, 12);
+    CHECK("ps_pitch reports +12", ps_pitch(ps) == 12);
+    CHECK("pitch leaves the hop size unchanged", ps_step(ps, hop) == 512);
+    peak = peak_bin(ps, 8, 4096);
+    printf("ps pitch: +12 peak = %d (want ~200)\n", peak);
+    CHECK("+12 semitones moves the peak to ~2x the bin", abs(peak - 200) <= 3);
+
+    // (c) -12 semitones halves it. Source bins above the old Nyquist are clamped,
+    // so no aliased peak can appear in the upper half.
+    ps_set_pitch(ps, -12);
+    peak = peak_bin(ps, 8, 4096);
+    printf("ps pitch: -12 peak = %d (want ~50)\n", peak);
+    CHECK("-12 semitones moves the peak to ~half the bin", abs(peak - 50) <= 3);
+
+    // (d) unity restores the exact baseline envelope.
+    ps_set_pitch(ps, 0);
+    peak = peak_bin(ps, 8, 4096);
+    printf("ps pitch: unity peak = %d (want ~100)\n", peak);
+    CHECK("pitch 0 restores the baseline peak", abs(peak - 100) <= 3);
+    ps_free(ps);
+
+    // (e) R5: pitch is not frozen-only. Same tone, engine left running.
+    ps = ps_new(&cfg, &mem);
+    CHECK("live-pitch engine allocs", ps != NULL);
+    if (!ps) return;
+    feed_tone(ps, 100, 4096);
+    for (int i = 0; i < 8; i++) ps_step(ps, hop);
+    CHECK("live-pitch engine is not frozen", !ps_is_frozen(ps));
+    ps_set_pitch(ps, 12);
+    peak = peak_bin(ps, 8, 4096);
+    printf("ps pitch: non-frozen +12 peak = %d (want ~200)\n", peak);
+    CHECK("R5: pitch shifts non-frozen playback too", abs(peak - 200) <= 3);
+
+    // (f) Review Focus 2 / R5: a rebuild starts at scrub 0 but must pick the
+    // persistent pitch back up from the runtime mirror (spread/tone already do).
+    // Rebuild at n=2048: the same tone frequency then lives at bin 50, shifted
+    // to bin 100 by +12 semitones. This is the same path as the n8192 rollback.
+    runtime_set_pitch(12);
+    ps_free(ps);
+    CHECK("fft init at 2048 for rebuild", fft_init(2048) == 0);
+    const ps_cfg_t cfg2 = { .n = 2048, .k = 8, .decim = 4, .channels = 2, .sample_rate = 44100 };
+    ps_t *ps2 = ps_new(&cfg2, &mem);
+    CHECK("rebuilt engine allocs", ps2 != NULL);
+    if (!ps2) return;
+    bool changed;
+    ps_set_scrub(ps2, runtime_take_scrub(&changed));
+    ps_set_pitch(ps2, runtime_pitch());
+    CHECK("rebuild resets scrub to 0", ps_scrub(ps2) == 0);
+    CHECK("rebuild re-applies the runtime pitch", ps_pitch(ps2) == 12);
+    feed_tone(ps2, 100, 4096);
+    for (int i = 0; i < 8; i++) ps_step(ps2, hop);
+    ps_set_freeze(ps2, true);
+    peak = peak_bin(ps2, 8, 2048);
+    printf("ps pitch: rebuilt +12 peak = %d (want ~100 of 2048)\n", peak);
+    CHECK("R5: rebuild keeps the pitch shift", abs(peak - 100) <= 3);
+    runtime_set_pitch(0);
+    ps_free(ps2);
+    CHECK("fft restored to 4096 for the golden test", fft_init(4096) == 0);
 }
 
 // Task 1 (freeze/scrub/pitch/reverb plan): the new control slots start inert.
@@ -847,6 +936,7 @@ int main(int argc, char **argv)
     test_ps_freeze_decim();
     test_new_control_defaults();
     test_ps_scrub();
+    test_ps_pitch_shift();
     test_decor();
     test_ps_golden(argc > 1 ? argv[1] : "tools/tests/testdata");
     printf("dsp units: %d passed, %d failed\n", pass, fail);

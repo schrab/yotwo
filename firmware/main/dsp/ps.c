@@ -51,8 +51,8 @@ struct ps_t {
     float spread;      // 0..1, 0.5 neutral
     float tone;        // 0..1: magnitude floor as a fraction of the frame mean
     bool frozen;
-    int scrub;         // frozen-only playhead offset (frames, 0..n); inert until Task 2
-    int pitch_semi;    // frozen-only transposition (semitones, -24..24); inert until Task 3
+    int scrub;         // frozen-only playhead offset (frames, 0..n)
+    int pitch_semi;    // transposition (semitones, -24..24); live in both freeze states (R5)
     float pitch_ratio; // cached powf(2, pitch_semi/12), unity at pitch 0
 };
 
@@ -203,6 +203,9 @@ void ps_set_pitch(ps_t *ps, int semitones)
 {
     if (semitones < -24) semitones = -24;
     if (semitones > 24) semitones = 24;
+    // The pipeline re-applies this every hop (R5): skip the powf unless the
+    // setting actually moved. Creation leaves the pair consistent at (0, 1.0f).
+    if (ps->pitch_semi == semitones) return;
     ps->pitch_semi = semitones;
     ps->pitch_ratio = powf(2.0f, (float)semitones / 12.0f);
 }
@@ -333,6 +336,31 @@ int ps_step(ps_t *ps, float *out)
         for (int k = 0; k <= n / 2; k++) {
             const float m = ch->frame_work[k];
             ch->frame_work[k] = m < floor_mag ? floor_mag : m;
+        }
+        // Pitch (R5): transpose the grain by remapping the magnitude envelope in
+        // the GENERAL synthesis path — frozen and non-frozen alike. Phases are
+        // random, so the perceived pitch follows the envelope: moving a peak by
+        // `ratio` is a true transposition with the hop (hence time) untouched.
+        // fftbuf is about to be overwritten by the random-phase spectrum, so it
+        // is free as scratch for this one pass; no new buffer, no PSRAM. Unity
+        // skips the whole loop, keeping the golden/default sound bit-identical.
+        if (ps->pitch_ratio != 1.0f) {
+            const float ratio = ps->pitch_ratio;
+            const int half = n / 2;
+            for (int j = 0; j <= half; j++) {
+                float src = (float)j / ratio;
+                // A pitch-down reads source bins beyond the old Nyquist; there
+                // is no source energy there, so hold the Nyquist magnitude
+                // (also keeps i inside frame_work — no out-of-bounds read).
+                if (src > (float)half) src = (float)half;
+                const int i = (int)floorf(src);
+                const float frac = src - (float)i;
+                int i1 = i + 1;
+                if (i1 > half) i1 = half;
+                ps->fftbuf[j] = ch->frame_work[i] +
+                                (ch->frame_work[i1] - ch->frame_work[i]) * frac;
+            }
+            memcpy(ch->frame_work, ps->fftbuf, (size_t)(half + 1) * sizeof(float));
         }
         for (int k = 0; k <= n / 2; k++) {
             const uint32_t r = rng_next(&ps->rng[c]);

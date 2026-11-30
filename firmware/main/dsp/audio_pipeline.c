@@ -179,6 +179,10 @@ static void pipeline_task(void *arg)
                     ps_set_spread(ps, sp);
                     const float tn = runtime_take_tone(&reapplied);
                     ps_set_tone(ps, tn);
+                    // R5: pitch is a persistent global setting, so re-apply it
+                    // here too — this covers the n8192 fail/rollback path, where
+                    // a fresh engine would otherwise fall back to unity.
+                    ps_set_pitch(ps, runtime_pitch());
                     // the mirror is the freeze authority at a rebuild (F2), and a
                     // freeze edge latched alongside the window request is already
                     // counted in it — so the edge is consumed, never re-applied: a
@@ -209,6 +213,10 @@ static void pipeline_task(void *arg)
                 if (changed) ps_set_spread(ps, sp);
                 const float tn = runtime_take_tone(&changed);
                 if (changed) ps_set_tone(ps, tn);
+                // Pitch is a plain atomic (no seq): read it every hop so a right-
+                // encoder detent on PITC lands live, frozen or not (R5). ps_set_pitch
+                // caches the ratio, so unity costs one compare and nothing else.
+                ps_set_pitch(ps, runtime_pitch());
                 const float target = runtime_take_stretch();
                 stretch += (target - stretch) * 0.02f;   // ~slew over half a second
                 ps_set_stretch(ps, stretch);
