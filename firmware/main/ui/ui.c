@@ -26,8 +26,8 @@ static int s_window_idx = 1;   // index into the window table
 
 // The right knob's active parameter: click cycles, turn adjusts (R47, R56).
 // Freeze selects PITC and restores the saved entry on exit (Task 1); SCRB is the
-// right-encoder scrub entry (R4). PITC turns are live in both freeze states (R5,
-// Task 3); the REVB turn handler arrives in Task 4.
+// right-encoder scrub entry (R4). PITC turns are live in both freeze states (R5),
+// and REVB adjusts the end-of-chain reverb amount (Task 4).
 enum { P_STRE, P_WIND, P_SPRD, P_TONE, P_VOLU, P_TRAC, P_PITC, P_REVB, P_SCRB, P_N };
 static const char *const P_NAME[P_N] = { "SLOW", "WIND", "SPRD", "TONE", "VOLU", "TRAC", "PITC", "REVB", "SCRB" };
 static int s_param = P_STRE;
@@ -38,7 +38,7 @@ static int s_volume = 60;      // matches pipeline_task's boot level
 static int s_track = 1;        // 1-based track number, shown and handed to the feeder
 static int s_pitch;            // semitones, UI mirror of the live engine pitch (R5)
 static int s_scrub;            // frames, UI mirror of the frozen playhead (Task 2)
-static float s_reverb;         // 0..1, UI mirror; the engine slot is inert until Task 4
+static float s_reverb;         // 0..1, UI mirror of the end-of-chain reverb amount
 static bool s_battery_view;    // the power press's overlay; any knob event clears it (R58)
 
 static const int STRETCH[] = { 1, 2, 3, 5, 8, 12, 16, 20, 26, 32, 40 };
@@ -152,8 +152,8 @@ static void ui_task(void *arg)
             const int d = L_SIGN * ev.delta;
             if (runtime_frozen()) {
                 // Frozen: the left encoder controls pitch (R4), ±1 semitone per
-                // detent. The engine's pitch path arrives in Task 3, so this is
-                // intentionally inert here; scrub lives under right-press SCRB.
+                // detent, live in the engine in both freeze states (R5); scrub
+                // lives under right-press SCRB.
                 int p = s_pitch + d;
                 if (p < -24) p = -24;
                 if (p > 24) p = 24;
@@ -236,6 +236,15 @@ static void ui_task(void *arg)
                 runtime_set_scrub(v);
                 break;
             }
+            case P_REVB:
+                // End-of-chain reverb amount (Task 4): 0 is a true bypass, 1
+                // fully wet. The engine clamps too; mirroring keeps the
+                // 4-character readout and the audio path in step.
+                s_reverb += 0.05f * d;
+                if (s_reverb < 0) s_reverb = 0;
+                if (s_reverb > 1) s_reverb = 1;
+                runtime_set_reverb(s_reverb);
+                break;
             }
             break;
         }

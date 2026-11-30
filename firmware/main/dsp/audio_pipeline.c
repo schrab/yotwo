@@ -14,6 +14,7 @@
 #include "file_task.h"
 #include "mem.h"
 #include "ps.h"
+#include "reverb.h"
 #include "ring.h"
 #include "runtime.h"
 
@@ -94,6 +95,11 @@ static void pipeline_task(void *arg)
         return;
     }
     board_audio_set_volume(60);   // owner-tuned level until a volume UI exists
+    // End-of-chain reverb (Task 4): the 32 KB packed ring comes from PSRAM and
+    // the small hot state from internal RAM. A failed allocation is not fatal —
+    // reverb_process is NULL-safe, so the player simply stays dry.
+    reverb_t *rb = reverb_new();
+    if (!rb) ESP_LOGE(TAG, "reverb did not start (memory?); staying dry");
     // The feeder runs at prio 3 and needs a beat to find and parse the card's wav
     // (measured ~200-300 ms); wait for it before choosing the engine. A card with
     // no wav leaves the ring NULL forever, so this settles at the full timeout.
@@ -287,6 +293,14 @@ static void pipeline_task(void *arg)
             atomic_fetch_add(&s_underruns, 1);
             memset(block, 0, sizeof(block));     // a hole, not a hang
         }
+        // Reverb is end of chain and independent of the engine: take its amount
+        // on every write (so a knob detent also lands while paused/in tone mode)
+        // and render it before the existing gain staging and tanh clip. The
+        // module owns its own 0->>0 clear edge, so the seq flag is unused here.
+        bool reverb_changed;
+        const float reverb_amount = runtime_take_reverb(&reverb_changed);
+        (void)reverb_changed;
+        reverb_process(rb, block, BLOCK, reverb_amount);
         for (int i = 0; i < BLOCK * 2; i++) {
             float v = block[i] * 0.5f;   // spec gain staging: engines land at ±0.5, not ±1
             // soft clip applied unconditionally (F3, amending R38's branched knee):

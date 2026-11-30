@@ -14,6 +14,7 @@ static int pass, fail;
 #include "ps.h"
 #include "runtime.h"
 #include "decor.h"
+#include "reverb.h"
 #include <math.h>
 
 static void test_ring(void)
@@ -922,6 +923,110 @@ static void test_decor(void)
     decor_free(d);
 }
 
+// Task 4: end-of-chain reverb. All four assertions from the brief: true bypass
+// is bit-identical even after wet processing, a 0->>0 edge clears the ring so
+// there is no ghost tail, a tail decays to silence without NaN/denormals, and
+// the dry/wet mix at 0.5 sits strictly between the 0 and 1 outputs. Allocation
+// failure safety is not asserted on host (the brief does not require it there).
+static void test_reverb(void)
+{
+    reverb_t *rb = reverb_new();
+    CHECK("reverb allocs", rb != NULL);
+    if (!rb) return;
+    enum { N = 512, SECONDS = 2, LAST_INPUT = 16, SILENT_BLOCKS = SECONDS * 44100 / N };
+    static float in[N * 2], out[N * 2], o0[N * 2], o5[N * 2], o1[N * 2];
+
+    // A deterministic, signed signal with both large and tiny samples: the
+    // bypass must preserve every bit, including the small ones.
+    uint32_t seed = 12345;
+    for (int i = 0; i < N * 2; i++) {
+        seed = seed * 1664525u + 1013904223u;
+        in[i] = ((int32_t)seed / 2147483648.0f) * (i % 7 == 0 ? 1e-9f : 0.4f);
+    }
+    memcpy(out, in, sizeof(in));
+    reverb_process(rb, out, N, 0.0f);
+    CHECK("amount 0 is bit-identical on a fresh ring", memcmp(out, in, sizeof(in)) == 0);
+
+    // (b) Feed an impulse at amount 1, then bypass for a while, then re-engage
+    // on silence. Any output at all on the first silent wet block is a stale
+    // ring dumping a ghost tail; the 0->>0 edge must have cleared it.
+    reverb_clear(rb);
+    memset(in, 0, sizeof(in)); in[0] = 1.0f; in[1] = 1.0f;
+    memcpy(out, in, sizeof(in));
+    reverb_process(rb, out, N, 1.0f);
+    double wet_peak = 0;
+    for (int i = 0; i < N * 2; i++) if (fabs(out[i]) > wet_peak) wet_peak = fabs(out[i]);
+    CHECK("impulse at amount 1 produces a tail", wet_peak > 1e-3);
+    memset(in, 0, sizeof(in));
+    for (int b = 0; b < 8; b++) {
+        memcpy(out, in, sizeof(in));
+        reverb_process(rb, out, N, 0.0f);
+    }
+    memcpy(out, in, sizeof(in));
+    reverb_process(rb, out, N, 1.0f);
+    float ghost = 0;
+    for (int i = 0; i < N * 2; i++) if (fabsf(out[i]) > ghost) ghost = fabsf(out[i]);
+    printf("reverb: ghost on re-engage = %g\n", ghost);
+    CHECK("re-engaging after bypass has no ghost tail", ghost < 1e-6f);
+
+    // Bypass remains bit-identical after wet processing has touched the ring.
+    memcpy(out, in, sizeof(in));
+    reverb_process(rb, out, N, 0.0f);
+    CHECK("amount 0 stays bit-identical after a wet run", memcmp(out, in, sizeof(in)) == 0);
+
+    // (c) A continuing impulse train, then 2 s of silence: the last silent
+    // block must be below 1e-3 and no sample may be NaN/Inf.
+    reverb_clear(rb);
+    int bad = 0;
+    float tail = 0;
+    for (int b = 0; b < LAST_INPUT + SILENT_BLOCKS; b++) {
+        memset(in, 0, sizeof(in));
+        if (b < LAST_INPUT) { in[0] = 0.5f; in[1] = 0.5f; }
+        memcpy(out, in, sizeof(in));
+        reverb_process(rb, out, N, 1.0f);
+        for (int i = 0; i < N * 2; i++) {
+            if (!isfinite(out[i])) bad++;
+            if (b >= LAST_INPUT + SILENT_BLOCKS - 2 && fabsf(out[i]) > tail) tail = fabsf(out[i]);
+        }
+    }
+    printf("reverb: tail after 2 s = %g\n", tail);
+    CHECK("tail decays below 1e-3 within 2 s", tail < 1e-3f);
+    CHECK("tail stays finite (no NaN/Inf)", bad == 0);
+
+    // (d) Dry/wet mix: three identical runs from a cleared ring with a steady
+    // input, at amounts 0 / 0.5 / 1. The wet network sees the same dry input on
+    // every run, so a linear mix at 0.5 must land strictly between the two
+    // extremes wherever they differ.
+    float *dst[3] = { o0, o5, o1 };
+    const float amounts[3] = { 0.0f, 0.5f, 1.0f };
+    for (int v = 0; v < 3; v++) {
+        reverb_clear(rb);
+        seed = 777;
+        for (int b = 0; b < 12; b++) {
+            for (int i = 0; i < N * 2; i++) {
+                seed = seed * 1664525u + 1013904223u;
+                in[i] = ((int32_t)seed / 2147483648.0f) * 0.3f;
+            }
+            memcpy(out, in, sizeof(in));
+            reverb_process(rb, out, N, amounts[v]);
+        }
+        memcpy(dst[v], out, sizeof(in));
+    }
+    int between = 0, strict = 0, differs = 0;
+    for (int i = 0; i < N * 2; i++) {
+        const float lo = o0[i] < o1[i] ? o0[i] : o1[i];
+        const float hi = o0[i] > o1[i] ? o0[i] : o1[i];
+        if (o5[i] >= lo - 1e-6f && o5[i] <= hi + 1e-6f) between++;
+        if (o5[i] > lo + 1e-6f && o5[i] < hi - 1e-6f) strict++;
+        if (hi - lo > 1e-3f) differs++;
+    }
+    printf("reverb: mix between %d/%d, strict %d, differing %d\n",
+           between, N * 2, strict, differs);
+    CHECK("0.5 mix lies between the 0 and 1 outputs", between == N * 2);
+    CHECK("0.5 mix is strict where the extremes differ", strict > 100 && differs > 100);
+    reverb_free(rb);
+}
+
 int main(int argc, char **argv)
 {
     test_ring();
@@ -938,6 +1043,7 @@ int main(int argc, char **argv)
     test_ps_scrub();
     test_ps_pitch_shift();
     test_decor();
+    test_reverb();
     test_ps_golden(argc > 1 ? argv[1] : "tools/tests/testdata");
     printf("dsp units: %d passed, %d failed\n", pass, fail);
     return fail != 0;
