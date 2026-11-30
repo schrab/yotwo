@@ -113,6 +113,18 @@ static void pipeline_task(void *arg)
     int cur_n = 4096;   // the selftest left these tables live; R68 owner-verified
                         // crackle-free at 4096 and 8192 once the per-hop stall is gone
     ps_t *ps = NULL;
+    // End-of-chain reverb (Task 4): the 24 KB packed ring and the small hot
+    // state both live in internal RAM — PSRAM contends with the 1x feeder and
+    // caused on-target micro-dropouts. Allocate the ring BEFORE the engine:
+    // total memory fits in either order (~146.6 KB free, engine ~119 KB, ring
+    // ~24.6 KB), but the engine's 12 internal allocations fragment the heap —
+    // engine-first leaves no contiguous ~24 KB block and reverb quietly stays
+    // dry. Take the ring while the ~77 KB largest block is still intact; the
+    // engine's largest single ask (16 KB fftbuf/ola) fits the ~53 KB left over,
+    // with ~3 KB of total headroom. A reverb failure is non-fatal:
+    // reverb_process is NULL-safe, so the player simply stays dry.
+    reverb_t *rb = reverb_new();
+    if (!rb) ESP_LOGE(TAG, "reverb did not start (memory?); staying dry");
     if (s_in) {
         const ps_cfg_t cfg = { .n = cur_n, .k = PS_K, .decim = 4, .channels = PS_MONO ? 1 : PS_MAX_CH, .sample_rate = FS };
         ESP_LOGI(TAG, "internal free %u, psram free %u, largest internal %u",
@@ -131,16 +143,6 @@ static void pipeline_task(void *arg)
         ps = ps_new(&cfg, &mem);
         if (!ps) ESP_LOGE(TAG, "paulstretch did not start (memory?)");
     }
-    // End-of-chain reverb (Task 4): the 24 KB packed ring and the small hot
-    // state both live in internal RAM — PSRAM contends with the 1x feeder and
-    // caused on-target micro-dropouts. Round 5 shrank the ring from 32 KB and
-    // scaled its delay network by 3/4 so it fits alongside the ~119 KB engine
-    // in the ~146.6 KB available. Created AFTER the engine so a reverb
-    // allocation cannot starve ps_new into the tone fallback (the engine's
-    // ola/fftbuf need 16 KB contiguous internal blocks). A reverb failure is
-    // non-fatal: reverb_process is NULL-safe, so the player simply stays dry.
-    reverb_t *rb = reverb_new();
-    if (!rb) ESP_LOGE(TAG, "reverb did not start (memory?); staying dry");
     bool tone = ps == NULL;
     float stretch = runtime_take_stretch();
     if (tone) ESP_LOGI(TAG, "engine: tone");

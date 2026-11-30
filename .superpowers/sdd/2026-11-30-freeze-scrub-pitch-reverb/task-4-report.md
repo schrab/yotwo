@@ -432,3 +432,68 @@ BUILD_EXIT:0                      # zero warnings, zero errors
 4. Listen at amount 0 / 0.3 / 1, live and frozen, pitch off and on; 10 s stats lines show underruns 0 with no task_wdt/reset. If underruns or WDT appear, stop and report — do not tune from host numbers.
 
 No hardware was flashed by this fix round.
+
+## Fix round 6 — allocate the 24 KB ring before the engine (R8 breaker exception)
+
+**Status.** Host and build work complete; no hardware was flashed. Controller ruling R8 reverses round 4/5's engine-first order, which was only correct for the now-rejected 32 KB ring. With the 24 KB ring (round 5) total memory fits in either order, but the target boot proved engine-first fails on *contiguity*: the second boot logged `internal free 146623, psram free 3088612, largest internal 77824`, then `reverb did not start (memory?); staying dry`, while still logging `engine: paulstretch n4096 k8 d4`. The engine's 12 internal allocations fragment the heap after `ps_new`, leaving no contiguous ~24 KB block even though total free is ample. The cause is fragmentation, not total memory. No DSP maths, coefficients, ring geometry, LFOs, wet scale, amount-0 bypass/clear edge, FTZ/DAZ or R68's yield were touched.
+
+### Exact move (file:line)
+
+`firmware/main/dsp/audio_pipeline.c`: the `reverb_t *rb = reverb_new();` call, its error log and the explanatory comment block were moved from **old lines 134-143** (immediately after the `if (s_in)` engine block, `ps_new()` at old line 131) to **new lines 116-127** — inserted directly after `ps_t *ps = NULL;` (line 115) and before `if (s_in) {` (line 128). The ring is now taken before the engine (and before the mono decorrelator at line 139) while the heap still holds its large contiguous block. The comment was rewritten to record that the order is chosen for fragmentation, not total size. `bool tone = ps == NULL;` (line 146) and everything below it are unchanged; no other file was edited.
+
+### Memory arithmetic — the engine's 16 KB single ask still fits
+
+At the engine decision point the boot log reports 146623 B internal free in a largest contiguous block of 77824 B — the same `MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT` pool `dsp_malloc_internal` draws from.
+
+Engine ask at n=4096, k=8, 2 channels (`ps.c:78-81,109-112`; PS_LUT 512, bins 2049):
+```
+win 8196 + fftbuf 16384 + lut 4096 + tilt 8196 = 36872
+per channel: ola 16384 + mag_new 8196 + mag_old 8196 + frame_work 8196 = 40972
+2 channels: 81944   (hist = 2n floats/ch is PSRAM via mem.alloc, not internal)
+buffers 118816 + ps_t (~180) + headers (~8) = ~119004 B
+largest single allocation = 16384 B (fftbuf, ola)
+```
+
+Ring-first (the new order):
+```
+ring take:                     24576 B  (12288 x uint16)
+largest block after ring:  77824 - 24576 = 53248 B
+engine largest single ask:           16384 B < 53248 B  -> fits
+total left for engine:     146623 - 24576 = 122047 B
+engine total:                         ~119004 B
+margin:                                ~3043 B
+```
+
+Every engine allocation fits individually and the total fits with ~3 KB to spare, so `ps_new` is not starved into the tone fallback. Engine-first failed for a different reason: after 12 engine allocations the largest block fell below the ~24 KB ring ask, so `reverb_new()` returned NULL while total free was still ample. Order decides which consumer gets the contiguous block; the 24 KB ring + ~119 KB engine sum fits in either order, unlike the rejected 32 KB ring.
+
+### Covering tests and build (commands + output)
+
+```
+$ tools/tests/run_all.sh
+ps pitch: non-frozen +12 peak = 198 (want ~200)
+reverb geometry: ring = 12288, last slot = 12044, smear last = 94, lfo tap last = 3661/3750
+reverb: ghost on re-engage = 0
+reverb: tail after 2 s = 0
+reverb: mix between 1024/1024, strict 1024, differing 1023
+reverb gain: peak = 0.978135, max step = 0.038368
+ps golden: wcount = 656, mean band corr = 0.940134
+dsp units: 133 passed, 0 failed
+ALL PASSED
+SUITE_EXIT:0
+
+$ tools/idf.sh build
+Generated .../firmware/build/yotwo.bin
+yotwo.bin binary size 0x6b450 bytes. Smallest app partition is 0x3c0000 bytes. 0x354bb0 bytes (89%) free.
+Project build complete.
+BUILD_EXIT:0                      # zero warnings, zero errors (verified with a warning grep)
+```
+
+133/133 host checks and golden correlation 0.940134 are unchanged. No host assertion can observe the on-target allocation order (both host allocators are plain `malloc`), so the proof is the arithmetic above plus the controller's boot capture. The pre-existing uncommitted edits to the plan and spec files were left untouched; `tools/backup.sh` untouched. Commit subject: `dsp: allocate reverb ring before engine to beat heap fragmentation` (this fix's commit).
+
+### Controller on-target checks (required to close this fix)
+
+1. Flash only the app at `0x10000` (see `AGENTS.md`; no 3.3 V/5 V from the adapter, EN/RST manual bootloader entry, `--before no_reset --after no_reset`) and capture the second boot. It MUST show `engine: paulstretch n4096 k8 d4` (NOT `engine: tone`, no `paulstretch did not start (memory?)`) AND have NO `reverb did not start (memory?); staying dry` line. The heap log should now read ~122 KB internal free / ~53 KB largest block at the engine point (down ~24 KB from before the ring).
+2. One listen at stretch 1x with reverb on (amount 1): check for micro-dropouts / post-drop level spikes and UI lag while turning knobs. This fix addresses allocation order only; any recurrence is a separate finding.
+3. Confirm the 10 s stats lines still show underruns 0 with no task_wdt/reset.
+
+No hardware was flashed by this fix round.
