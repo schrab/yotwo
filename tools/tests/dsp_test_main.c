@@ -933,6 +933,11 @@ static void test_reverb(void)
     reverb_t *rb = reverb_new();
     CHECK("reverb allocs", rb != NULL);
     if (!rb) return;
+    // Review round 1: rb_interp reads both i and i+1. With the old 67 + 60
+    // tap, pos lands exactly on 127.0f at the +1 LFO peak, so i+1 == 128
+    // (AP2's live head) instead of staying inside AP1's 0..126 slice.
+    CHECK("AP1 smear interpolation stays inside its slice",
+          reverb_smear_last_index() <= 126);
     enum { N = 512, SECONDS = 2, LAST_INPUT = 16, SILENT_BLOCKS = SECONDS * 44100 / N };
     static float in[N * 2], out[N * 2], o0[N * 2], o5[N * 2], o1[N * 2];
 

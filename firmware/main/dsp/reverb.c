@@ -53,6 +53,14 @@ _Static_assert(DEL2_BASE + DEL_LEN <= RB_RING, "reverb delay slices overrun the 
 #define RB_READ   4800.0f  // nominal tap inside DEL_LEN (= 5000)
 #define RB_Q      4096.0f  // 12-bit fixed point: +-8.0 full scale
 
+#define RB_SMEAR_OFF   65.0f   // AP1 smear tap centre, in frames
+#define RB_SMEAR_DEPTH 59.0f   // LFO excursion, in frames: pos 6..124
+// rb_interp reads i and i+1, so even when pos lands on an integer at the +1
+// LFO peak the neighbour read must stay inside AP1's 0..126 slots — never the
+// unwritten guard at 127 (a dropout) or AP2's live head at 128.
+_Static_assert((int)(RB_SMEAR_OFF + RB_SMEAR_DEPTH) + 1 <= AP1_LEN - 1,
+               "AP1 smear interpolation escapes its delay slice");
+
 struct reverb {
     uint16_t *ring;      // PSRAM, 32 KB
     int wp;              // ring write pointer (newest sample slot)
@@ -140,6 +148,12 @@ reverb_t *reverb_new(void)
     return rb;
 }
 
+int reverb_smear_last_index(void)
+{
+    // rb_interp reads i and i+1; expose the worst case for the host suite.
+    return (int)(RB_SMEAR_OFF + RB_SMEAR_DEPTH) + 1;
+}
+
 void reverb_free(reverb_t *rb)
 {
     if (!rb) return;
@@ -195,9 +209,9 @@ void reverb_process(reverb_t *rb, float *io, int frames, float amount)
             c.prev = 0.0f;
 
             // Slowly move the first diffuser's short tap for extra smearing.
-            // 67 +- 60 stays inside AP1_LEN (7..127): no wrap into a neighbouring
-            // delay slice even when the LFO swings negative.
-            rb_interp(&c, AP1_BASE, 67.0f, c.lfo1, 60.0f, 1.0f);
+            // 65 +- 59 gives pos 6..124, so i+1 <= 125 < AP1_LEN (127):
+            // no guard-slot dropout or AP2-head bleed at the LFO peak.
+            rb_interp(&c, AP1_BASE, RB_SMEAR_OFF, c.lfo1, RB_SMEAR_DEPTH, 1.0f);
             rb_write(&c, AP1_BASE, 100, 0.0f);
             rb_add(&c, (s[0] + s[1]) * RB_GAIN, 1.0f);
 
