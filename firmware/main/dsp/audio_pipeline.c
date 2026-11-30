@@ -113,19 +113,6 @@ static void pipeline_task(void *arg)
     int cur_n = 4096;   // the selftest left these tables live; R68 owner-verified
                         // crackle-free at 4096 and 8192 once the per-hop stall is gone
     ps_t *ps = NULL;
-    // End-of-chain reverb (Task 4): the 24 KB packed ring and the small hot
-    // state both live in internal RAM — PSRAM contends with the 1x feeder and
-    // caused on-target micro-dropouts. Allocate the ring BEFORE the engine:
-    // total memory fits in either order (~146.6 KB free, engine ~103 KB after
-    // aliasing frame_work into fftbuf, ring ~24.6 KB), but the engine's internal
-    // allocations fragment the heap — engine-first used to leave no contiguous
-    // ~24 KB block and reverb quietly stayed dry. Take the ring while the ~77 KB
-    // largest block is still intact; the engine's largest single ask (16 KB
-    // fftbuf/ola) fits the ~53 KB left over, with ~19 KB of total headroom.
-    // A reverb failure is non-fatal:
-    // reverb_process is NULL-safe, so the player simply stays dry.
-    reverb_t *rb = reverb_new();
-    if (!rb) ESP_LOGE(TAG, "reverb did not start (memory?); staying dry");
     if (s_in) {
         const ps_cfg_t cfg = { .n = cur_n, .k = PS_K, .decim = 4, .channels = PS_MONO ? 1 : PS_MAX_CH, .sample_rate = FS };
         ESP_LOGI(TAG, "internal free %u, psram free %u, largest internal %u",
@@ -144,6 +131,19 @@ static void pipeline_task(void *arg)
         ps = ps_new(&cfg, &mem);
         if (!ps) ESP_LOGE(TAG, "paulstretch did not start (memory?)");
     }
+    // End-of-chain reverb (Task 4): the 24 KB packed ring (12288 uint16) and the
+    // small hot state both live in internal RAM — PSRAM contends with the 1x
+    // feeder and caused on-target micro-dropouts. Allocate AFTER the engine now:
+    // aliasing frame_work into fftbuf cut the engine to ~102 KB and halving the
+    // I2S descriptors freed another 16 KB, so the engine (~102.4 KB) plus the
+    // ring (~24 KB) fit in the enlarged internal pool, with the engine taking
+    // first claim on the contiguous blocks its 16 KB fftbuf/ola asks need.
+    // Ring-first was only a workaround for the 32 KB ring; with 24 KB it still
+    // cost a mag_old block and dropped the engine to tone on target.
+    // A reverb failure is non-fatal: reverb_process is NULL-safe, so the player
+    // simply stays dry.
+    reverb_t *rb = reverb_new();
+    if (!rb) ESP_LOGE(TAG, "reverb did not start (memory?); staying dry");
     bool tone = ps == NULL;
     float stretch = runtime_take_stretch();
     if (tone) ESP_LOGI(TAG, "engine: tone");

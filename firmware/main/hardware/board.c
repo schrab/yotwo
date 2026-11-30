@@ -137,12 +137,15 @@ esp_err_t board_audio_init(void)
 
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
     chan_cfg.auto_clear = true;
-    // About 185 ms of audio at 44.1 kHz stereo (the default is about 32 ms), so that a
-    // short stall in the decoder does not reach the speaker as a gap.
+    // 4 x 1024 frames = 4096 frames ~= 93 ms of audio at 44.1 kHz stereo (the default
+    // is about 32 ms), so a short stall in the decoder does not reach the speaker as a
+    // gap. Halved from 8 descriptors here to free 16 KB of internal RAM for the reverb
+    // ring; 93 ms is still ample against the ~17-20 ms analysis spikes that were the
+    // original reason for a deep cushion.
     // 1024, not 1023: the descriptor size must be a clean multiple of the pipeline's
     // write blocks; an odd frame count left every descriptor boundary landing mid-block
     // (R65 crackle experiment — low-stretch transients exposed it, high stretch masked it).
-    chan_cfg.dma_desc_num = 8;
+    chan_cfg.dma_desc_num = 4;
     chan_cfg.dma_frame_num = 1024;
     ESP_RETURN_ON_ERROR(i2s_new_channel(&chan_cfg, &s_i2s_tx, NULL), TAG, "I2S channel");
     const i2s_std_config_t std_cfg = {

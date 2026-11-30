@@ -618,3 +618,108 @@ the same harness prints the identical pitch-0 hash and pitch-12 peak 198.
 
 No hardware was flashed by this fix round. Pre-existing uncommitted edits to
 the plan and spec files were left untouched; `tools/backup.sh` untouched.
+
+## Fix round 8 — halve I2S DMA descriptors (16 KB) and restore engine-first allocation
+
+**Status.** Host and build work complete; no hardware was flashed. Controller
+ruling after round 7: with the aliased engine, the on-target boot still logged
+`mag_old alloc failed` → `engine: tone` while the reverb took its 24 KB internal
+ring first. The remaining safe lever is the I2S DMA descriptor count; with that
+memory freed the engine can take first claim on contiguous blocks again. No DSP
+maths, coefficients, ring geometry, LFOs, wet scale, amount-0 bypass/clear edge,
+FTZ/DAZ, R68's one-per-second yield, the 150 ms gate, SCRB/PITC or
+`tools/backup.sh` were touched.
+
+### Exact changes (file:line)
+
+1. `firmware/main/hardware/board.c:140-148` — `chan_cfg.dma_desc_num = 8` → `4`
+   at line 148; `dma_frame_num` stays `1024` at line 149. The comment now states
+   the new cushion: 4 × 1024 = 4096 frames ≈ 93 ms at 44.1 kHz stereo, still
+   ample against the ~17-20 ms analysis spikes that motivated the original deep
+   cushion, and notes the 16 KB freed for the reverb. No other I2S/codec setting
+   changed.
+2. `firmware/main/dsp/audio_pipeline.c:134-146` — `reverb_t *rb = reverb_new();`
+   at line 145 and its `reverb did not start (memory?); staying dry` log at line
+   146 were moved from before `if (s_in) {` to immediately after the `ps_new()`
+   block, so the engine allocates first. The ring is unchanged (12288 uint16 =
+   24 KB, internal RAM) and the dry fallback is untouched: `reverb_process` is
+   NULL-safe, and `bool tone = ps == NULL;` at line 147 plus everything below it
+   are unchanged. The rationale comment was rewritten to describe the new order
+   (aliased engine ~102 KB + 16 KB DMA saving now leaves room for both) and to
+   record that ring-first was only needed while the ring was 32 KB.
+
+### Memory arithmetic
+
+The DMA descriptors are internal, DMA-capable allocations, so halving their
+count frees internal RAM at boot:
+
+```
+DMA saving:  8 x 1024 frames x 4 B/frame (stereo int16) = 32768 B
+             4 x 1024 frames x 4 B/frame                 = 16384 B
+             freed                                      = 16384 B (16 KB)
+
+Baseline at the engine decision point (last on-target capture):
+             internal free 146623 B, largest block 77824 B
+After descriptor halving (arithmetic; no new boot capture here):
+             internal free ~162007 B, largest block ~94208 B
+
+Engine (n4096, k8, 2ch, frame_work aliased into fftbuf):  ~102612 B (~102.4 KB)
+  largest single ask: 16384 B (fftbuf / ola)
+Reverb ring: 12288 x uint16 = 24576 B (24 KB) + hot struct/headers ~64 B
+
+Engine-first:
+  162007 - 102612 = 59395 B left for the reverb
+  reverb ~24640 B fits -> ~34755 B (~34 KB) total headroom
+  16384 B engine ask fits the ~94208 B largest block
+Combined need: 102612 + 24640 = 127252 B < 162007 B
+```
+
+Ring-first would now also fit in total, but engine-first is restored so the
+engine's ~102 KB of internal allocations — and in particular `mag_old` — can
+never be starved of a contiguous block; a reverb failure stays a logged,
+non-fatal dry fallback.
+
+### Covering tests and build (commands + output)
+
+```
+$ tools/tests/run_all.sh
+...
+ps alias: pitch-0 fnv = 7ab19df47ee9ada3 (pre-change 7ab19df47ee9ada3)
+ps alias: +12 peak = 198 (pre-change 198)
+reverb geometry: ring = 12288, last slot = 12044, smear last = 94, lfo tap last = 3661/3750
+reverb: ghost on re-engage = 0
+reverb: tail after 2 s = 0
+reverb: mix between 1024/1024, strict 1024, differing 1023
+reverb gain: peak = 0.978135, max step = 0.038368
+ps golden: wcount = 656, mean band corr = 0.940134
+dsp units: 161 passed, 0 failed
+ALL PASSED
+SUITE_EXIT:0
+
+$ tools/idf.sh build
+Generated .../firmware/build/yotwo.bin
+yotwo.bin binary size 0x6b500 bytes. Smallest app partition is 0x3c0000 bytes. 0x354b00 bytes (89%) free.
+Project build complete.
+BUILD_EXIT:0        # warning/error grep count = 0
+```
+
+161/161 host checks and golden correlation 0.940134 are unchanged from round
+7. No host assertion can observe on-target heap layout (both allocators are
+plain `malloc` on the host), so the proof rests on the arithmetic above plus the
+controller's boot capture. The pre-existing uncommitted edits to the plan and
+spec files were left untouched; `tools/backup.sh` untouched.
+
+### Controller on-target checks (required to close this fix)
+
+1. App-only flash at `0x10000` (AGENTS.md: manual EN/RST bootloader entry,
+   never adapter 3.3 V/5 V, `--before no_reset --after no_reset`). The second
+   boot MUST show `engine: paulstretch n4096 k8 d4` (NOT `engine: tone`, no
+   `mag_old alloc failed` / `paulstretch did not start (memory?)`) and MUST NOT
+   show `reverb did not start (memory?); staying dry`.
+2. Listen once at stretch 1× with reverb on (amount 1): reverb audible, no
+   micro-dropouts, no post-drop level spikes, and the UI stays responsive while
+   turning knobs.
+3. Confirm the 10 s stats lines still show underruns 0 with no new
+   underruns and no task_wdt/reset.
+
+No hardware was flashed by this fix round.
