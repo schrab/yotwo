@@ -687,6 +687,121 @@ static void test_ps_pitch_shift(void)
     CHECK("fft restored to 4096 for the golden test", fft_init(4096) == 0);
 }
 
+// Aliasing fix: ch->frame_work now lives inside fftbuf in a pack-aware layout
+// (DC=[0], Nyquist=[1], interior k=[n/2+k]), so the pitch remap must use the free
+// lower run [2..n/2] as scratch. These checks cover both halves of the claim:
+// (1) the aliased remap produces the pre-change interior magnitudes and writes
+// only inside fftbuf, (2) the whole engine emits exactly the pre-change pitch-0
+// audio and still shifts +12 semitones to the same bin.
+static uint64_t fnv1a_floats(const float *p, int n)
+{
+    uint64_t h = 1469598103934665603ULL;
+    const unsigned char *b = (const unsigned char *)p;
+    for (int i = 0; i < n * (int)sizeof(float); i++) { h ^= b[i]; h *= 1099511628211ULL; }
+    return h;
+}
+
+static float test_fw_get(const float *fw, int k, int half)
+{
+    return k == 0 ? fw[0] : (k == half ? fw[1] : fw[half + k]);
+}
+
+static void test_fw_set(float *fw, int k, int half, float v)
+{
+    if (k == 0) fw[0] = v;
+    else if (k == half) fw[1] = v;
+    else fw[half + k] = v;
+}
+
+static void remap_aliased(float *fw, int n, float ratio)
+{
+    const int half = n / 2;
+    for (int j = 1; j < half; j++) {
+        float src = (float)j / ratio;
+        if (src > (float)(half - 1)) src = (float)(half - 1);
+        const int i = (int)floorf(src);
+        const float frac = src - (float)i;
+        int i1 = i + 1;
+        if (i1 > half - 1) i1 = half - 1;
+        const float a = test_fw_get(fw, i, half), b = test_fw_get(fw, i1, half);
+        fw[1 + j] = a + (b - a) * frac;
+    }
+    memcpy(fw + half + 1, fw + 2, (size_t)(half - 1) * sizeof(float));
+}
+
+static void test_ps_alias_remap(void)
+{
+    const int n = 4096, half = n / 2, bins = half + 1;
+    float fw[bins], legacy[bins];
+    float padded[n + 8];
+    for (int k = 0; k < bins; k++) fw[k] = 0.01f * (k + 1) * (0.7f + 0.3f * sinf(k * 0.017f));
+    const float ratios[] = { 0.5f, 0.70710678f, 1.0f, 1.1892071f, 2.0f, 4.0f };
+    for (unsigned ri = 0; ri < sizeof(ratios) / sizeof(ratios[0]); ri++) {
+        const float ratio = ratios[ri];
+        for (int i = 0; i < n + 8; i++) padded[i] = 1234.5f;
+        for (int k = 0; k <= half; k++) test_fw_set(padded, k, half, fw[k]);
+        // The pre-change algorithm: remap every bin into a separate scratch
+        // array, holding source bins past Nyquist with the Nyquist magnitude.
+        for (int j = 0; j <= half; j++) {
+            float src = (float)j / ratio;
+            if (src > (float)half) src = (float)half;
+            const int i = (int)floorf(src);
+            const float frac = src - (float)i;
+            int i1 = i + 1;
+            if (i1 > half) i1 = half;
+            legacy[j] = fw[i] + (fw[i1] - fw[i]) * frac;
+        }
+        remap_aliased(padded, n, ratio);
+        CHECK("aliased remap leaves DC alone", padded[0] == fw[0]);
+        CHECK("aliased remap leaves Nyquist alone", padded[1] == fw[half]);
+        int same = 1;
+        for (int j = 1; j < half; j++) {
+            const float src = (float)j / ratio;
+            if (src > (float)(half - 1)) {
+                // Deliberate difference: beyond the last interior bin the old
+                // remap read Nyquist; the aliased version holds the top interior
+                // bin so no source index crosses into the Nyquist slot.
+                if (test_fw_get(padded, j, half) != fw[half - 1]) same = 0;
+            } else if (test_fw_get(padded, j, half) != legacy[j]) same = 0;
+        }
+        CHECK("aliased interior remap matches the pre-change algorithm", same);
+        int guarded = 1;
+        for (int i = n; i < n + 8; i++) if (padded[i] != 1234.5f) guarded = 0;
+        CHECK("aliased remap stays inside fftbuf", guarded);
+    }
+}
+
+static void test_ps_alias_engine(void)
+{
+    const ps_cfg_t cfg = { .n = 4096, .k = 8, .decim = 4, .channels = 2, .sample_rate = 44100 };
+    const ps_alloc_t mem = { .alloc = malloc, .release = free };
+    static float hop[512 * 2], acc[4096];
+    ps_t *ps = ps_new(&cfg, &mem);
+    CHECK("alias engine allocs", ps != NULL);
+    if (!ps) return;
+    feed_tone(ps, 100, 4096);
+    for (int i = 0; i < 8; i++) ps_step(ps, hop);   // warm up: analyse + fill the OLA
+    ps_set_freeze(ps, true);
+    for (int i = 0; i < 8; i++) ps_step(ps, hop);   // settle, as in the pre-change capture
+    int filled = 0;
+    while (filled < 4096) {
+        const int h = ps_step(ps, hop);
+        if (!h) break;
+        for (int j = 0; j < h && filled < 4096; j++) acc[filled++] = hop[2 * j];
+    }
+    CHECK("alias pitch-0 window collected", filled == 4096);
+    const uint64_t h0 = fnv1a_floats(acc, 4096);
+    printf("ps alias: pitch-0 fnv = %016llx (pre-change 7ab19df47ee9ada3)\n",
+           (unsigned long long)h0);
+    CHECK("pitch 0 output is bit-identical to the pre-change engine",
+          h0 == 0x7ab19df47ee9ada3ULL);
+    ps_set_pitch(ps, 12);
+    const int peak = peak_bin(ps, 8, 4096);
+    printf("ps alias: +12 peak = %d (pre-change 198)\n", peak);
+    CHECK("aliased +12 keeps the pre-change peak shift", abs(peak - 198) <= 3);
+    ps_free(ps);
+}
+
 // Task 1 (freeze/scrub/pitch/reverb plan): the new control slots start inert.
 // Runtime defaults must read zero and report "unchanged" on the first take; the
 // engine setters must store clamped values even though they have no DSP effect yet.
@@ -1115,6 +1230,8 @@ int main(int argc, char **argv)
     test_new_control_defaults();
     test_ps_scrub();
     test_ps_pitch_shift();
+    test_ps_alias_remap();
+    test_ps_alias_engine();
     test_decor();
     test_reverb();
     test_reverb_gain();

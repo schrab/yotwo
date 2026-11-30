@@ -7,8 +7,9 @@
 // on the target and under the plain-cc host suite.
 //
 // Fix round 5: the packed ring is 12288 slots (24 KB) in internal RAM, down
-// from 16384 (32 KB), because the n4096 engine needs ~119 KB of the ~146.6 KB
-// internal headroom. Every delay-line base/length and every tap offset/depth
+// from 16384 (32 KB), because the n4096 engine needed ~119 KB of the ~146.6 KB
+// internal headroom (~103 KB now that frame_work aliases fftbuf). Every
+// delay-line base/length and every tap offset/depth
 // was scaled by the same 3/4 so the topology, relative tap positions and LFO
 // excursions stay consistent. The owner accepted the ~25% shorter tail;
 // engine, I2S and phase precision are untouched.
@@ -194,7 +195,7 @@ reverb_t *reverb_new(void)
     // rate proportional to 1/stretch, and the reverb would read its delay state
     // there on every audio write. On target the two contend for the shared
     // bus/cache at 1x (micro-dropouts + UI lag; freeze stops the feeder and the
-    // dropouts vanish). The 24 KB ring fits after the engine's ~119 KB; the
+    // dropouts vanish). The 24 KB ring fits after the engine's ~103 KB; the
     // small hot struct stays internal too.
     uint16_t *ring = dsp_malloc_internal((size_t)RB_RING * sizeof(*ring));
     if (!ring) { dsp_free(rb); return NULL; }

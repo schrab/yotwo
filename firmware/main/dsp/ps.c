@@ -29,7 +29,8 @@ struct ps_t {
     float *win;        // n/2+1 floats, internal: the window's first half incl. the 1.0
                        // midpoint; reads above the midpoint use w[n-i] = w[i] (R67,
                        // half-store — the freed ~8 KB funds the driver's BLOCK 512)
-    float *fftbuf;     // n floats, internal, shared by both channels
+    float *fftbuf;     // n floats, internal, shared by both channels; also holds
+                       // each channel's frame_work in a pack-aware layout (below)
     float *lut;        // PS_LUT × 2 (cos, sin), internal
     float *tilt;       // n/2+1 bins, internal: the spread multiplier, 1.0 at the neutral 0.5
     uint32_t rng[2];   // xorshift state per channel
@@ -41,7 +42,10 @@ struct ps_t {
         int ola_head;  // next sample to emit
         float *mag_new, *mag_old;   // mag_new zeroed until the first analysis, mag_old seeded there
         bool have_prev;   // mag_old holds a real frame (seeded at the first analysis)
-        float *frame_work;   // n/2+1 bins, internal: tilt+floor scratch for the phase loop
+        float *frame_work;   // ALIAS of fftbuf (allocation base), laid out as
+                             // DC=[0], Nyquist=[1], interior k=[n/2+k]: every
+                             // magnitude is read by the phase fill before that
+                             // slot is written. Never allocated/freed separately.
         int d;         // hops left before the next analysis
         int scrub_applied;  // last playhead offset analysed; -1 forces the first one
         float acc;     // input frames owed until the next analysis
@@ -102,20 +106,24 @@ ps_t *ps_new(const ps_cfg_t *cfg, const ps_alloc_t *mem)
         // hist is the last PSRAM buffer: the feeder writes it and the engine
         // reads it once per decim-th hop (amortised), never per-hop-hot. ola is
         // per-hop-hot — add-loop writes plus emit/zero reads on every hop — so
-        // it lives in internal RAM with the mags, tilt and frame_work: PSRAM
-        // misses on this chip cost ~10× the hop budget (measured: worst step
-        // 4-5× over from PSRAM state, and freeze-vs-not isolated ola).
+        // it lives in internal RAM with the mags and tilt: PSRAM misses on this
+        // chip cost ~10× the hop budget (measured: worst step 4-5× over from
+        // PSRAM state, and freeze-vs-not isolated ola).
+        // frame_work aliases fftbuf (Clouds-style scratch reuse): analyse() only
+        // uses fftbuf to fill mags, then synthesis turns the same floats into the
+        // random-phase packed spectrum. The pack-aware index mapping (fw_get/set
+        // below) ensures the ascending phase fill reads every magnitude before
+        // writing its packed slot. Saves bins*4 B per channel.
+        ch->frame_work = ps->fftbuf;
         ch->hist = ps->mem.alloc((size_t)cfg->n * 2 * sizeof(float));
         ch->ola = dsp_malloc_internal((size_t)cfg->n * sizeof(float));
         ch->mag_new = dsp_malloc_internal(bins * sizeof(float));
         ch->mag_old = dsp_malloc_internal(bins * sizeof(float));
-        ch->frame_work = dsp_malloc_internal(bins * sizeof(float));
         if (!ch->hist) PS_LOGE("hist alloc failed (psram)");
         if (!ch->ola) PS_LOGE("ola alloc failed (internal)");
         if (!ch->mag_new) PS_LOGE("mag_new alloc failed (internal)");
         if (!ch->mag_old) PS_LOGE("mag_old alloc failed (internal)");
-        if (!ch->frame_work) PS_LOGE("frame_work alloc failed (internal)");
-        if (!ch->hist || !ch->ola || !ch->mag_new || !ch->mag_old || !ch->frame_work) {
+        if (!ch->hist || !ch->ola || !ch->mag_new || !ch->mag_old) {
             ps_free(ps);
             return NULL;
         }
@@ -145,7 +153,7 @@ void ps_free(ps_t *ps)
         dsp_free(ps->ch[c].ola);
         dsp_free(ps->ch[c].mag_new);
         dsp_free(ps->ch[c].mag_old);
-        dsp_free(ps->ch[c].frame_work);
+        // frame_work is an alias of fftbuf, freed once below.
     }
     dsp_free(ps->win);
     dsp_free(ps->fftbuf);
@@ -271,6 +279,24 @@ static void analyse(ps_t *ps, struct chan *ch, int offset, float *dst)
     }
 }
 
+// frame_work's pack-aware alias. DC and Nyquist occupy the two slots the phase
+// fill writes for them ([0] and [1]); interior bin k lives at [n/2+k]. At
+// interior step k the phase fill writes [2k] and [2k+1] — indices that earlier
+// steps cannot have touched (2k-1 < n/2+k for k < n/2), and for the last bin
+// the write happens after this read. So the ascending loop and its RNG draws
+// stay exactly as they were before the aliasing: ratio 1 is bit-identical.
+static inline float fw_get(const float *fw, int k, int half)
+{
+    return k == 0 ? fw[0] : (k == half ? fw[1] : fw[half + k]);
+}
+
+static inline void fw_set(float *fw, int k, int half, float v)
+{
+    if (k == 0) fw[0] = v;
+    else if (k == half) fw[1] = v;
+    else fw[half + k] = v;
+}
+
 int ps_step(ps_t *ps, float *out)
 {
     const int n = ps->cfg.n, hop = ps_hop(ps);
@@ -308,9 +334,10 @@ int ps_step(ps_t *ps, float *out)
         }
         // Synthesis: magnitudes (blended when decimating), random phases, IFFT,
         // window again, overlap-add, emit the hop.
-        // Blend, tilt and floor run as two passes over one scratch buffer
-        // (frame_work): the blend is formed per bin on the fly, mag_mix is gone
-        // to keep the engine's internal ask small enough for the fragmented heap.
+        // Blend, tilt and floor run as two passes over one scratch alias
+        // (frame_work, inside fftbuf): the blend is formed per bin on the fly,
+        // mag_mix is gone to keep the engine's internal ask small enough for the
+        // fragmented heap.
         // w = 1 collapses the blend onto mag_new for the frozen and decim-1
         // paths, which must not read mag_old — it is uninitialised until the
         // first analysis seeds it.
@@ -323,51 +350,54 @@ int ps_step(ps_t *ps, float *out)
             if (w < 0) w = 0;
             if (w > 1) w = 1;
         }
+        const int half = n / 2;
+        float *fw = ch->frame_work;
         float mean = 0;
-        for (int k = 0; k <= n / 2; k++) {
+        for (int k = 0; k <= half; k++) {
             const float newest = blend ? ch->mag_old[k] + (ch->mag_new[k] - ch->mag_old[k]) * w
                                        : ch->mag_new[k];
             const float m = newest * ps->tilt[k];
             mean += m;
-            ch->frame_work[k] = m;
+            fw_set(fw, k, half, m);
         }
-        mean /= (float)(n / 2 + 1);
+        mean /= (float)(half + 1);
         const float floor_mag = ps->tone * mean;
-        for (int k = 0; k <= n / 2; k++) {
-            const float m = ch->frame_work[k];
-            ch->frame_work[k] = m < floor_mag ? floor_mag : m;
+        for (int k = 0; k <= half; k++) {
+            const float m = fw_get(fw, k, half);
+            fw_set(fw, k, half, m < floor_mag ? floor_mag : m);
         }
         // Pitch (R5): transpose the grain by remapping the magnitude envelope in
         // the GENERAL synthesis path — frozen and non-frozen alike. Phases are
         // random, so the perceived pitch follows the envelope: moving a peak by
         // `ratio` is a true transposition with the hop (hence time) untouched.
-        // fftbuf is about to be overwritten by the random-phase spectrum, so it
-        // is free as scratch for this one pass; no new buffer, no PSRAM. Unity
+        // frame_work lives inside fftbuf, so the remap cannot write into the
+        // region it is reading. It uses the LOWER free run [2..half] (exactly
+        // half-1 floats: the interior bin count) as scratch, leaving DC=[0] and
+        // Nyquist=[1] untouched; the packed spectrum does not exist yet. Unity
         // skips the whole loop, keeping the golden/default sound bit-identical.
         if (ps->pitch_ratio != 1.0f) {
             const float ratio = ps->pitch_ratio;
-            const int half = n / 2;
-            for (int j = 0; j <= half; j++) {
+            for (int j = 1; j < half; j++) {
                 float src = (float)j / ratio;
-                // A pitch-down reads source bins beyond the old Nyquist; there
-                // is no source energy there, so hold the Nyquist magnitude
-                // (also keeps i inside frame_work — no out-of-bounds read).
-                if (src > (float)half) src = (float)half;
+                // A pitch-down reads source bins beyond the last interior bin;
+                // there is no source energy up there, so hold the top interior
+                // magnitude (also keeps i and i+1 inside the interior layout).
+                if (src > (float)(half - 1)) src = (float)(half - 1);
                 const int i = (int)floorf(src);
                 const float frac = src - (float)i;
                 int i1 = i + 1;
-                if (i1 > half) i1 = half;
-                ps->fftbuf[j] = ch->frame_work[i] +
-                                (ch->frame_work[i1] - ch->frame_work[i]) * frac;
+                if (i1 > half - 1) i1 = half - 1;
+                const float a = fw_get(fw, i, half), b = fw_get(fw, i1, half);
+                fw[1 + j] = a + (b - a) * frac;
             }
-            memcpy(ch->frame_work, ps->fftbuf, (size_t)(half + 1) * sizeof(float));
+            memcpy(fw + half + 1, fw + 2, (size_t)(half - 1) * sizeof(float));
         }
-        for (int k = 0; k <= n / 2; k++) {
+        for (int k = 0; k <= half; k++) {
             const uint32_t r = rng_next(&ps->rng[c]);
-            const float m = ch->frame_work[k];
+            const float m = fw_get(fw, k, half);
             if (k == 0) {
                 ps->fftbuf[0] = (r & 1) ? m : -m;          // DC: real, random sign
-            } else if (k == n / 2) {
+            } else if (k == half) {
                 ps->fftbuf[1] = (r & 1) ? m : -m;          // Nyquist: real, random sign
             } else {
                 const int li = (r >> 1) & (PS_LUT - 1);

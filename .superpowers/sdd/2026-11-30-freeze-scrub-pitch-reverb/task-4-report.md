@@ -497,3 +497,124 @@ BUILD_EXIT:0                      # zero warnings, zero errors (verified with a 
 3. Confirm the 10 s stats lines still show underruns 0 with no task_wdt/reset.
 
 No hardware was flashed by this fix round.
+
+## Round 6 re-review (controller dispatch, faa6c38..48cba3e)
+
+Reviewed the single commit `48cba3e` (`dsp: allocate reverb ring before engine to beat heap fragmentation`) once via `review-faa6c38..48cba3e.diff`, and cross-checked the resulting source at `firmware/main/dsp/audio_pipeline.c:100-189,300-319` plus `firmware/main/dsp/reverb.c:255-258`. Read-only: no firmware, git state, index, HEAD or branch was touched; no subagent spawned.
+
+### Finding Verdict
+- **[allocate reverb ring before engine to beat fragmentation]** — ADDRESSED. `firmware/main/dsp/audio_pipeline.c:126` now calls `reverb_t *rb = reverb_new();` with its error log at line 127, placed immediately after `ps_t *ps = NULL;` (line 115) and **before** the `if (s_in) {` engine block at line 128 (`ps_new()` at line 143). The old post-engine allocation block (former lines 134-143) is removed in the same hunk. The fragmentation rationale is recorded in the new comment at lines 116-125. The diff contains exactly one hunk in this file (`@@ -106,48 +106,50 @@`); every other line is unchanged context.
+
+Confirmation of the required invariants:
+- **Ring before engine.** Yes: `reverb_new()` at 126 precedes `ps_new()` at 143 (and the mono `decor_new()` at 139).
+- **No use-before-init / stale pointer.** `rb` is declared at function scope (126) and referenced exactly once more, at line 310 inside the steady-state loop, well after initialization. No access before assignment.
+- **Engine-failure → tone intact.** `bool tone = ps == NULL;` at line 146 and the `engine: tone` / `engine: paulstretch` logs at 148-149 are unchanged; `ps_new()` and its `paulstretch did not start (memory?)` log remain at 143-144.
+- **Reverb-failure → dry intact.** `if (!rb) ESP_LOGE(...); staying dry` at 127 is present, and `reverb_process()` is NULL-safe (`reverb.c:257`, `if (!rb || frames <= 0) return;`), so a failed ring leaves every write dry.
+- **Earlier fixes untouched.** The single hunk touches only the reverb allocation/comment; R68's once-per-second yield (`audio_pipeline.c:325-326`), PITC handling (230), `runtime_pause()` gate (159), the `cur_n` 4096/8192 crackle comment (113-114), FTZ/DAZ, the 150 ms left-turn gate and SCRB (in other files) are not in the diff and remain as at base. Round 1/2/5 fixes are outside this hunk.
+
+### New Breakage in the Fix Diff
+None.
+
+### Out-of-Scope Observations
+Non-blocking. (1) The heap log at `audio_pipeline.c:130-133` now executes after the ring is taken, so it will read ~122 KB free / ~53 KB largest block rather than the pre-ring ~146.6 KB / ~77.8 KB — this is the expected consequence of the reorder and matches the controller's check #1, not a regression. (2) Whether the reordered allocation actually eliminates the on-target `reverb did not start (memory?)` failure cannot be proven by host tests (plain `malloc` on host); it rests on the implementer's arithmetic (ring 24,576 B; engine ~119,004 B with a 16,384 B largest ask; 53,248 B largest block after the ring) plus the controller's on-target boot capture, which remains the closing gate. (3) No hardware was flashed by this round.
+
+### Verdict
+**Fix round:** All findings addressed, no new Critical/Important breakage.
+
+## Fix round 7 — alias `frame_work` into `fftbuf` (controller dispatch, 48cba3e..HEAD)
+
+### Exact change
+
+- `firmware/main/dsp/ps.c:45-46` — `chan.frame_work` documented as an ALIAS of
+  `fftbuf`, never allocated/freed separately. `ps.c:32-33`, `ps.c:112-117` —
+  `fftbuf` doc and `ps_new` set `ch->frame_work = ps->fftbuf`; the per-channel
+  `dsp_malloc_internal(bins*4)` and its NULL check/log are gone. `ps.c:153-156`
+  — `ps_free` no longer frees the alias (fftbuf is freed once below).
+- **Deviation from the prescribed lower-region mapping (important).** The brief
+  specified `frame_work[k] == fftbuf[k]` with the upper region as remap scratch.
+  That is *not* lifetime-safe: the phase fill writes packed bin k into
+  `fftbuf[2k]`/`[2k+1]` while still reading `frame_work[k]` from `fftbuf[k]`, so
+  from k=2 on it overwrites magnitudes that have not yet been read. A prototype
+  of that exact mapping produced garbage (emitted peak bin 1 instead of ~100,
+  pitch-12 peak 3 instead of ~200). The shipped implementation keeps the same
+  zero-extra-buffer goal with a **pack-aware alias**: `fw_get`/`fw_set`
+  (`ps.c:282-295`) place DC at `fftbuf[0]`, Nyquist at `fftbuf[1]` and interior
+  bin k at `fftbuf[n/2+k]`. In the unchanged ascending phase-fill loop
+  (`ps.c:396-406`), interior step k writes only `[2k]`/`[2k+1]`, which no
+  earlier step touched (`2k-1 < n/2+k`); for the last bin the write follows the
+  read in the same iteration. DC/Nyquist write back to their own slots. The RNG
+  draw order is untouched, so pitch 0 is bit-identical (FNV below).
+- `ps.c:336-370` — blend/tilt/floor use `fw_set`/`fw_get` instead of
+  `ch->frame_work[k]`; `ps.c:369-396` — the remap uses the free LOWER run
+  `fftbuf[2..n/2]` (exactly `n/2-1` floats) as scratch, leaves DC/Nyquist
+  untouched, clamps sources to the last interior bin and copies back to
+  `fftbuf[n/2+1..n-1]`; ratio 1 still skips the whole loop.
+- Comment-only updates: `firmware/main/dsp/ps.h:19-22`,
+  `firmware/main/dsp/reverb.c:9-11,198` and
+  `firmware/main/dsp/audio_pipeline.c:116-125` now quote the ~103 KB engine ask.
+- `tools/tests/dsp_test_main.c:690-803,1233-1234` — new focused tests:
+  `test_ps_alias_remap` compares the aliased interior remap against the
+  pre-change full-buffer formula for six ratios (0.5, 0.7071, 1, 1.1892, 2, 4),
+  asserts DC/Nyquist are untouched and a canary past `fftbuf[n]` is not written;
+  `test_ps_alias_engine` asserts the frozen bin-100 engine's 4096-frame pitch-0
+  output FNV-1a equals `7ab19df47ee9ada3` — captured from the *pre-change*
+  binary with the same harness — and that pitch +12 still peaks at bin 198.
+  No existing assertion was weakened. Reverb ring, `ps_mags`, golden test,
+  freeze/scrub and all R4/R5/R6 behaviour are unchanged. No further aliasing
+  (`lut`/`win`) was attempted: no provably safe, host-tested opportunity.
+
+### Memory arithmetic (unchanged reverb ring — 24 KB)
+
+```
+old engine (n4096, k8, stereo, bins 2049):
+  win 8196 + fftbuf 16384 + lut 4096 + tilt 8196 = 36872
+  per channel: ola 16384 + mag_new 8196 + mag_old 8196 + frame_work 8196 = 40972
+  2 channels 81944 + 36872 = 118816 + ps_t/headers ~188 = ~119004 B
+remove 2 x frame_work (2 x 8196)                    = -16392 B
+new engine                                          = ~102612 B
+largest single ask                                  = 16384 B (fftbuf/ola)
+```
+
+At the engine decision point (ring-first): 146623 B internal free / 77824 B
+largest block before the ring; ring takes 24576 B; 122047 B total remain and
+53248 B largest block. Engine ~102612 B leaves ~19435 B (~19 KB) total; its
+16384 B largest ask fits. Engine-first now also fits in total
+(146623 - 102612 - 24576 = 19435 B), since the engine is 16392 B smaller and
+two allocations fewer. The 24 KB ring was NOT shrunk (still 12288 uint16 slots).
+
+### Verification (commands + output)
+
+```
+$ tools/tests/run_all.sh
+ps pitch: +12 peak = 200 (want ~200)          # unchanged
+ps alias: pitch-0 fnv = 7ab19df47ee9ada3 (pre-change 7ab19df47ee9ada3)
+ps alias: +12 peak = 198 (pre-change 198)
+ps golden: wcount = 656, mean band corr = 0.940134   # unchanged
+dsp units: 161 passed, 0 failed              # 133 before + 28 new checks
+ALL PASSED
+SUITE_EXIT:0
+
+$ tools/idf.sh build
+Generated .../firmware/build/yotwo.bin
+yotwo.bin binary size 0x6b4a0 bytes. Smallest app partition is 0x3c0000 bytes. 0x354b60 bytes (89%) free.
+Project build complete.
+BUILD_EXIT:0        # warning/error grep count = 0
+```
+
+Pre-change FNV was captured by compiling the same deterministic setup against
+the unmodified `ps.c` (`pitch 0: peak=99 fnv=7ab19df47ee9ada3`); after the fix
+the same harness prints the identical pitch-0 hash and pitch-12 peak 198.
+
+### Controller on-target checks (required to close this fix)
+
+1. App-only flash at `0x10000` (AGENTS.md: manual EN/RST bootloader entry,
+   never adapter 3.3 V/5 V, `--before no_reset --after no_reset`). Second boot
+   MUST show `engine: paulstretch n4096 k8 d4` (NOT `engine: tone`) and MUST NOT
+   show `reverb did not start (memory?); staying dry`. Heap log at the engine
+   point should read ~122 KB internal free / ~53 KB largest block.
+2. Listen at stretch 1× with reverb on (amount 1): reverb audible, no
+   micro-dropouts, level spikes or UI lag while turning knobs.
+3. 10 s stats: underruns 0, no task_wdt/reset.
+
+No hardware was flashed by this fix round. Pre-existing uncommitted edits to
+the plan and spec files were left untouched; `tools/backup.sh` untouched.

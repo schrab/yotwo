@@ -116,12 +116,13 @@ static void pipeline_task(void *arg)
     // End-of-chain reverb (Task 4): the 24 KB packed ring and the small hot
     // state both live in internal RAM — PSRAM contends with the 1x feeder and
     // caused on-target micro-dropouts. Allocate the ring BEFORE the engine:
-    // total memory fits in either order (~146.6 KB free, engine ~119 KB, ring
-    // ~24.6 KB), but the engine's 12 internal allocations fragment the heap —
-    // engine-first leaves no contiguous ~24 KB block and reverb quietly stays
-    // dry. Take the ring while the ~77 KB largest block is still intact; the
-    // engine's largest single ask (16 KB fftbuf/ola) fits the ~53 KB left over,
-    // with ~3 KB of total headroom. A reverb failure is non-fatal:
+    // total memory fits in either order (~146.6 KB free, engine ~103 KB after
+    // aliasing frame_work into fftbuf, ring ~24.6 KB), but the engine's internal
+    // allocations fragment the heap — engine-first used to leave no contiguous
+    // ~24 KB block and reverb quietly stayed dry. Take the ring while the ~77 KB
+    // largest block is still intact; the engine's largest single ask (16 KB
+    // fftbuf/ola) fits the ~53 KB left over, with ~19 KB of total headroom.
+    // A reverb failure is non-fatal:
     // reverb_process is NULL-safe, so the player simply stays dry.
     reverb_t *rb = reverb_new();
     if (!rb) ESP_LOGE(TAG, "reverb did not start (memory?); staying dry");
