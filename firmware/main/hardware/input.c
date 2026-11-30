@@ -11,6 +11,11 @@
 
 static const char *TAG = "input";
 
+// Flip to 1 to bring back the R62/R63 button-diagnosis trace (every posted
+// event and every raw-register change). Shipped 0: turns alone logged ~50
+// lines/s while the matrix drew, burying the useful low-rate diagnostics.
+#define INPUT_DEBUG 0
+
 // To be confirmed on the hardware.
 #define LEFT_IS_ENC1        1
 #define COUNTS_PER_DETENT   4
@@ -59,10 +64,12 @@ static esp_err_t encoder_init(int a, int b, pcnt_unit_handle_t *out)
 
 static void post(ui_event_type_t type, int delta)
 {
+#if INPUT_DEBUG
     static const char *const names[] = { "left turn", "left press", "left hold", "right turn", "right press",
                                          "right hold", "both", "power hold", "card in", "card out",
                                          "power press", "plugged in", "unplugged" };
-    ESP_LOGI(TAG, "%s %+d", names[type], delta);  // while the controls are being proven
+    ESP_LOGI(TAG, "%s %+d", names[type], delta);
+#endif
     const ui_event_t ev = { .type = type, .delta = delta };
     xQueueSend(s_events, &ev, 0);
 }
@@ -108,8 +115,9 @@ static void input_task(void *arg)
         uint16_t in;
         const esp_err_t err = iox_read(&in);
         if (err != ESP_OK) {
-            // diagnostics for the dead button path, trimmed after: the old code
-            // continued silently, leaving us blind when the reads die
+            // keep this rate-limited warning: the old code continued silently,
+            // leaving us blind when the reads died. It is the WDT-relevant
+            // signal, not part of the per-change trace.
             s_read_fails++;
             if (xTaskGetTickCount() - last_fail_log >= pdMS_TO_TICKS(5000)) {
                 ESP_LOGW(TAG, "iox_read failed %d times (err=%s)", s_read_fails, esp_err_to_name(err));
@@ -118,17 +126,18 @@ static void input_task(void *arg)
             }
             continue;
         }
-        // diagnostics for the dead button path, trimmed after: the raw register
-        // shows stuck/toggling/absent input lines at a 1 s cadence
+        // low-rate 1/s raw dump: stuck/toggling/absent input lines stay visible
+        // without flooding the log during draws. Kept on purpose.
         if (++polls % 50 == 0) ESP_LOGI(TAG, "iox raw %04x", in);
-        // diagnostics round 2 (R63): log every CHANGE of the raw register — live reads
-        // show the display's chip-select pulses here; if confirmed button presses print
-        // nothing, the pins are genuinely static and the problem is not the firmware
+#if INPUT_DEBUG
+        // R63: every raw-register change. Chip-select pulses show up here too,
+        // so this is ~50 lines/s while the matrix redraws — diagnostic only.
         static uint16_t last_raw;
         static bool raw_known;
         if (!raw_known || in != last_raw) ESP_LOGI(TAG, "iox changed %04x", in);
         last_raw = in;
         raw_known = true;
+#endif
         const bool l = !iox_bit(in, left.pin), r = !iox_bit(in, right.pin);
 
         // Both knobs down together is its own gesture and cancels their separate ones.

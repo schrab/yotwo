@@ -32,16 +32,25 @@ static const char *TAG = "audio";
                                    // +3 KB of it spent here on block + pcm)
 #define HIGH_WATER (OUT_FRAMES / 2)
 
-// the spec's fallback rung: flipped to 1 only if the soak says stereo does not
-// fit (Task 2's gate, or a failed Phase-2 soak). At 1 the engine runs one
-// channel and a decorrelator widens its hop at the output stage; at 0 the
-// behaviour is exactly Task 14's and none of the decor state below compiles in.
+// Every engine config below uses k=8 and at most two channels; the window knob
+// tops out at RUNTIME_MAX_N (8192, runtime.h). These bounds feed both the configs
+// and the static asserts on the hop buffers: a future k/window change must grow
+// those buffers in the same commit instead of silently decaying into bss.
+#define PS_K         8
+#define PS_MAX_CH    2
+#define PS_HOP_FRAMES (RUNTIME_MAX_N / PS_K)
+
+// the spec's fallback rung: flipped to 1 only if stereo ever stops fitting — the
+// owner rejected it as a crackle fix (R67), so it ships 0. At 1 the engine runs
+// one channel and a decorrelator widens its hop at the output stage; at 0 that
+// state compiles out entirely.
 #define PS_MONO 0
 #if PS_MONO
 static decor_t *s_decor;           // mono engine -> pseudo-stereo at the output stage
-static float decor_r[512];         // decor's right output for one hop: the largest
-                                   // runnable hop is k=8, n=4096 -> 512 mono frames
-                                   // (n=8192 engines cannot start, R36)
+static float decor_r[1024];        // decor's right output for one hop: at the largest
+                                   // window, hop = n/k = 8192/8 = 1024 mono frames
+_Static_assert(sizeof(decor_r) / sizeof(decor_r[0]) >= PS_HOP_FRAMES,
+               "decor_r too small for the largest n/k hop");
 #endif
 
 static ring_t *s_out;              // engine → I2S, float stereo, internal RAM
@@ -94,7 +103,7 @@ static void pipeline_task(void *arg)
                         // crackle-free at 4096 and 8192 once the per-hop stall is gone
     ps_t *ps = NULL;
     if (s_in) {
-        const ps_cfg_t cfg = { .n = cur_n, .k = 8, .decim = 4, .channels = PS_MONO ? 1 : 2, .sample_rate = FS };
+        const ps_cfg_t cfg = { .n = cur_n, .k = PS_K, .decim = 4, .channels = PS_MONO ? 1 : PS_MAX_CH, .sample_rate = FS };
         ESP_LOGI(TAG, "internal free %u, psram free %u, largest internal %u",
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
@@ -133,7 +142,7 @@ static void pipeline_task(void *arg)
                 if (wn && wn != cur_n) {
                     const int old_n = cur_n;
                     ps_free(ps);
-                    const ps_cfg_t cfg = { .n = wn, .k = 8, .decim = 4, .channels = PS_MONO ? 1 : 2, .sample_rate = FS };
+                    const ps_cfg_t cfg = { .n = wn, .k = PS_K, .decim = 4, .channels = PS_MONO ? 1 : PS_MAX_CH, .sample_rate = FS };
                     if (fft_init(wn) == 0 && (ps = ps_new(&cfg, &mem)) != NULL) {
                         cur_n = wn;
                     } else {
@@ -144,7 +153,7 @@ static void pipeline_task(void *arg)
                         ESP_LOGE(TAG, "n%d rebuild refused, rolling back to n%d", wn, old_n);
                         cur_n = old_n;
                         if (fft_init(cur_n) != 0 ||
-                            (ps = ps_new(&(ps_cfg_t){ .n = cur_n, .k = 8, .decim = 4, .channels = PS_MONO ? 1 : 2, .sample_rate = FS }, &mem)) == NULL) {
+                            (ps = ps_new(&(ps_cfg_t){ .n = cur_n, .k = PS_K, .decim = 4, .channels = PS_MONO ? 1 : PS_MAX_CH, .sample_rate = FS }, &mem)) == NULL) {
                             ESP_LOGE(TAG, "engine lost; tone until reboot");
                             tone = true;
                             break;
@@ -211,13 +220,15 @@ static void pipeline_task(void *arg)
                 }
                 if (fed < need) break;
 
-                // Sized for the worst hop the pipeline can build: n=8192, k=8,
-                // stereo. A k=2 engine would need 4× this, and the configs
-                // below are the only creators.
-                static float hopbuf[1024];   // largest runnable hop: k=8, n=4096 -> 512 frames
-                                             // x2ch = 1024 floats; n=8192 engines cannot start (R36)
-                                             // and k is hard-coded 8 (R34), so the 2048-float sizing
-                                             // was dead weight — the 4 KB it freed funds BLOCK 256
+                // ps_step writes hop × channels floats with hop = n/k. Every
+                // config here uses k=8 and the window table stops at 8192, so
+                // the largest hop is 8192/8 × 2ch = 2048 floats. An n=8192
+                // engine cannot fit internal RAM today (R36/R67), but sizing for
+                // the whole table keeps a future heap change or a bigger window
+                // from turning a knob turn into silent bss corruption.
+                static float hopbuf[2048];
+                _Static_assert(sizeof(hopbuf) / sizeof(hopbuf[0]) >= PS_HOP_FRAMES * PS_MAX_CH,
+                               "hopbuf too small for the largest n/k x channels hop");
                 const uint32_t t0 = esp_cpu_get_cycle_count();
                 const int hop = ps_step(ps, hopbuf);
                 const uint32_t dt = esp_cpu_get_cycle_count() - t0;

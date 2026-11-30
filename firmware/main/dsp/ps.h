@@ -17,8 +17,8 @@ typedef struct {
 typedef struct {
     // mem.alloc provides the input history only (read once per decim-th hop,
     // amortised); the engine allocates everything else from internal RAM —
-    // the half-stored window, fft scratch, mags, tilt, frame_work, the OLA
-    // accumulator: PSRAM misses on this chip cost ~10× the hop budget.
+    // the half-stored window, fft buffer, phase lut, mags, tilt, frame_work and
+    // the OLA accumulator: PSRAM misses on this chip cost ~10× the hop budget.
     void *(*alloc)(size_t bytes);
     void (*release)(void *p);          // must be a no-op for NULL
 } ps_alloc_t;

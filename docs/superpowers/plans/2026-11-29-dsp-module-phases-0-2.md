@@ -1,5 +1,7 @@
 # DSP Module Phases 0–2 Implementation Plan (FFT benchmark → stripped skeleton → paulstretch stereo)
 
+> **Status (2026-11-30):** all 16 tasks shipped at `35125db`; the dated steps and checkboxes below are history, not a to-do list — the binding record of deviations is the SDD ledger's Rulings (R1-R68).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Replace the yotwo audiobook firmware with the DSP-module skeleton and prove paulstretch: 20× stereo time-stretch of a WAV from the SD card, glitch-free, with knob control — the spec's Phase 0/1/2 acceptance.

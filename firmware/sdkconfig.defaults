@@ -19,14 +19,16 @@ CONFIG_SPIRAM_TYPE_AUTO=y
 CONFIG_SPIRAM_SPEED_40M=y
 CONFIG_SPIRAM_USE_MALLOC=y
 CONFIG_SPIRAM_IGNORE_NOTFOUND=y
-# Only small allocations prefer internal RAM. With ABSpresso's 4096 the internal heap fell to
-# 12 KB free during a library switch on this chip, which has far less of it than the S3.
+# Only small allocations prefer internal RAM: this chip has far less of it than
+# the S3, and the DSP engine needs the rest for its per-hop hot state.
 CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=256
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
-# ABSpresso's shared code creates some tasks with PSRAM stacks.
+# Keep PSRAM stacks legal: nothing shipped uses one, but a future task with a
+# large stack should not need a config change to get one.
 CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY=y
 
-# As ABSpresso.
+# Carried over from the audiobook build: none of these paths are used by the DSP
+# firmware, but leave the values alone until a network feature is re-validated.
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
@@ -52,17 +54,16 @@ CONFIG_SPIRAM_BANKSWITCH_ENABLE=n
 # The flash chip identifies as Boya (seen in the first boot log).
 CONFIG_SPI_FLASH_SUPPORT_BOYA_CHIP=y
 
-# A TLS handshake's elliptic-curve maths can hold core 0 for several seconds on this chip
-# while audio is decoding; the default 5 s idle watchdog fired once (as a warning) in use.
+# Keep the idle watchdog generous: the audio task runs flat out between I2S
+# writes on this slow rev-1 chip, and a short timeout gives false positives.
 CONFIG_ESP_TASK_WDT_TIMEOUT_S=15
 
-# The default build is -Og. Optimising for speed makes the TLS handshakes' big-number
-# maths (the slowest thing this chip does, and what kept tripping the idle watchdog at
-# start-up) considerably quicker.
+# The default build is -Og. The paulstretch step runs close to its cycle budget
+# here, so optimise for speed (the audiobook build needed it for TLS maths too).
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
 
-# Sockets: playback, a download, favourites sync and cover fetches each hold one, and the
-# setup page's web server needs several more. The default of 10 ran out during setup.
+# Headroom for sockets if a network feature ever returns; the DSP firmware opens
+# none. The audiobook build ran out at the default of 10 during setup.
 CONFIG_LWIP_MAX_SOCKETS=16
 
 # esp-dsp: largest FFT the paulstretch engine builds tables for (n/2 = 4096 complex).

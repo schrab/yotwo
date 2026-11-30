@@ -15,6 +15,10 @@
 
 static const char *TAG = "ui";
 
+// Flip to 1 to bring back the R40/R41 draw breadcrumbs and the 5 s idle trace
+// used to find the wedged display path. Shipped 0: they are pure diagnostics.
+#define UI_DRAW_DEBUG 0
+
 // What the knobs currently say. Turn/press requests go to the engine through
 // runtime.h; the right knob's active parameter (R47) drives the status line.
 static int s_stretch_idx = 6;  // index into the stretch table
@@ -32,7 +36,9 @@ static bool s_battery_view;    // the power press's overlay; any knob event clea
 
 static const int STRETCH[] = { 1, 2, 3, 5, 8, 12, 16, 20, 26, 32, 40 };
 #define STRETCH_N (sizeof(STRETCH) / sizeof(STRETCH[0]))
-static const int WINDOW[] = { 2048, 4096, 8192 };
+// The last entry is the shared bound that sizes the engine's hop buffers
+// (runtime.h); a bigger window needs those buffers grown in the same change.
+static const int WINDOW[] = { 2048, 4096, RUNTIME_MAX_N };
 #define WINDOW_N (sizeof(WINDOW) / sizeof(WINDOW[0]))
 
 // clockwise must increase; the PCNT counts each unit differently — the two
@@ -40,12 +46,16 @@ static const int WINDOW[] = { 2048, 4096, 8192 };
 #define L_SIGN (-1)   // left encoder: PCNT counts clockwise negative
 #define R_SIGN (+1)   // right encoder: the opposite phase to the left's
 
-static int s_draws;   // breadcrumb counter; trimmed after the display-path diagnosis
+#if UI_DRAW_DEBUG
+static int s_draws;   // breadcrumb counter for the display-path diagnosis
+#endif
 static void draw(void)
 {
+#if UI_DRAW_DEBUG
     const int n = ++s_draws;
     const bool trace = n <= 6 || (n % 50) == 0;
     if (trace) ESP_LOGI(TAG, "draw %d enter", n);
+#endif
     gfx_clear();
     char line[24];   // roomy: gcc's format-truncation check sizes "%d/%d" pessimistically
     if (s_battery_view) {
@@ -79,9 +89,13 @@ static void draw(void)
         }
     }
     gfx_text_centered(line, 9, GFX_ORANGE);
+#if UI_DRAW_DEBUG
     if (trace) ESP_LOGI(TAG, "draw %d text", n);
+#endif
     gfx_flush();
+#if UI_DRAW_DEBUG
     if (trace) ESP_LOGI(TAG, "draw %d flushed", n);
+#endif
 }
 
 static void ui_task(void *arg)
@@ -102,7 +116,9 @@ static void ui_task(void *arg)
                 draw();
                 continue;
             }
-            ESP_LOGI(TAG, "ui idle 5s");   // diagnostic: proves this task is alive when the matrix is not
+#if UI_DRAW_DEBUG
+            ESP_LOGI(TAG, "ui idle 5s");   // proves this task is alive when the matrix is not
+#endif
             continue;
         }
         // clockwise must increase; the PCNT counts each unit differently — the two

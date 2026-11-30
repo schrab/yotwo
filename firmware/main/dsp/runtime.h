@@ -3,6 +3,11 @@
 // Plain atomics and one aligned float — no locks on the audio path.
 #include <stdbool.h>
 
+// Largest window the UI offers and the pipeline can rebuild. audio_pipeline.c
+// sizes its per-hop buffers from this bound; raising it there means resizing
+// those buffers too, or a window turn silently corrupts bss (R34/R67).
+#define RUNTIME_MAX_N 8192
+
 void runtime_set_stretch(float s);     // clamped 1..40
 void runtime_set_window(int n);        // 2048/4096/8192: rebuild request
 void runtime_toggle_freeze(void);

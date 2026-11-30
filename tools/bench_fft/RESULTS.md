@@ -35,6 +35,6 @@ Gate soak on the pre-track-switch build (all engine hot state in internal RAM): 
 - underrun lines: **0**
 - interval worst-step max: **4,043,450 cycles — 145% of the 1.39M-cycle per-hop target** (50% of the 2.79M-cycle hop): the decimation hop's PSRAM history reads, absorbed by the DMA; zero audible failures.
 
-The track-switch build's soak ran 6+ minutes with an identical signature (underruns 0, interval max 3.56M) before its capture was interrupted (port cleanup); the full re-soak on the final build runs after battery charging.
+The track-switch build's soak ran 6+ minutes with an identical signature (underruns 0, interval max 3.56M) before its capture was interrupted (port cleanup); the full re-soak on the final build was waived by the owner (R66) — acceptance rests on the soak above plus hours of hands-off listening with underruns 0.
 
 Viz-plan caveat (R57): the analysis-hop spikes contend with a future 30 fps core-1 viz task.
