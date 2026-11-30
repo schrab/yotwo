@@ -32,6 +32,13 @@ void ps_feed(ps_t *ps, const float *in, int frames);        // interleaved, `cha
 void ps_set_stretch(ps_t *ps, float s); // >= 1
 void ps_set_spread(ps_t *ps, float v);  // 0..1, 0.5 neutral
 void ps_set_tone(ps_t *ps, float v);    // 0..1
+// Frozen-grain controls. Stored/clamped here but inert until Tasks 2/3 wire
+// the scrub analysis offset and the pitch bin remap; the getters expose the
+// stored values for the host tests (the struct stays opaque).
+void ps_set_scrub(ps_t *ps, int frames);     // clamps 0..n
+int ps_scrub(const ps_t *ps);
+void ps_set_pitch(ps_t *ps, int semitones);  // clamps -24..24
+int ps_pitch(const ps_t *ps);
 bool ps_is_frozen(const ps_t *ps);
 void ps_set_freeze(ps_t *ps, bool on);
 int ps_step(ps_t *ps, float *out);      // writes hop × channels floats; returns hop, or 0 if hungry

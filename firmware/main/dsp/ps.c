@@ -50,6 +50,9 @@ struct ps_t {
     float spread;      // 0..1, 0.5 neutral
     float tone;        // 0..1: magnitude floor as a fraction of the frame mean
     bool frozen;
+    int scrub;         // frozen-only playhead offset (frames, 0..n); inert until Task 2
+    int pitch_semi;    // frozen-only transposition (semitones, -24..24); inert until Task 3
+    float pitch_ratio; // cached powf(2, pitch_semi/12), unity at pitch 0
 };
 
 ps_t *ps_new(const ps_cfg_t *cfg, const ps_alloc_t *mem)
@@ -67,6 +70,7 @@ ps_t *ps_new(const ps_cfg_t *cfg, const ps_alloc_t *mem)
     ps->stretch = 1.0f;
     ps->spread = 0.5f;   // neutral: the tilt buffer below starts at unity
     ps->tone = 0.0f;
+    ps->pitch_ratio = 1.0f;   // unity at the default pitch 0 (scrub/semi stay 0 via calloc)
     // half-stored: cos is even, so w[n-i] = w[i] for 1 <= i <= n-1; index 0 (no
     // in-range mirror) and the midpoint i = n/2 (its own mirror) must sit in the
     // stored half, hence n/2+1 floats
@@ -114,6 +118,11 @@ ps_t *ps_new(const ps_cfg_t *cfg, const ps_alloc_t *mem)
             ps_free(ps);
             return NULL;
         }
+        // Zero the whole history ring at creation (Review Focus 1): a freeze
+        // seconds after boot can scrub the not-yet-written part of the 2n ring,
+        // and must read silence rather than uninitialised PSRAM. One-time
+        // ~64 KB memset, off the per-hop path.
+        memset(ch->hist, 0, (size_t)cfg->n * 2 * sizeof(float));
         memset(ch->ola, 0, (size_t)cfg->n * sizeof(float));
         // mag_new must read as silence before the first analysis: a frozen cold
         // start synthesises straight from it and ps_mags hands it to the viz
@@ -172,6 +181,27 @@ void ps_set_tone(ps_t *ps, float v)
     if (v > 1) v = 1;
     ps->tone = v;
 }
+
+// Inert in this task: store the clamped request only. Tasks 2 and 3 read these
+// fields in the frozen analysis/synthesis paths; nothing here touches audio yet.
+void ps_set_scrub(ps_t *ps, int frames)
+{
+    if (frames < 0) frames = 0;
+    if (frames > ps->cfg.n) frames = ps->cfg.n;
+    ps->scrub = frames;
+}
+
+int ps_scrub(const ps_t *ps) { return ps->scrub; }
+
+void ps_set_pitch(ps_t *ps, int semitones)
+{
+    if (semitones < -24) semitones = -24;
+    if (semitones > 24) semitones = 24;
+    ps->pitch_semi = semitones;
+    ps->pitch_ratio = powf(2.0f, (float)semitones / 12.0f);
+}
+
+int ps_pitch(const ps_t *ps) { return ps->pitch_semi; }
 
 bool ps_is_frozen(const ps_t *ps) { return ps->frozen; }
 void ps_set_freeze(ps_t *ps, bool on) { ps->frozen = on; }

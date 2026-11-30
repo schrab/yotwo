@@ -12,6 +12,7 @@ static int pass, fail;
 #include "fft.h"
 #include "features.h"
 #include "ps.h"
+#include "runtime.h"
 #include "decor.h"
 #include <math.h>
 
@@ -511,6 +512,55 @@ static void test_ps_freeze_decim(void)
     ps_free(pa); ps_free(pb);
 }
 
+// Task 1 (freeze/scrub/pitch/reverb plan): the new control slots start inert.
+// Runtime defaults must read zero and report "unchanged" on the first take; the
+// engine setters must store clamped values even though they have no DSP effect yet.
+static void test_new_control_defaults(void)
+{
+    bool changed = true;
+    CHECK("fresh pitch is 0", runtime_pitch() == 0);
+    CHECK("fresh scrub is 0", runtime_take_scrub(&changed) == 0 && changed == false);
+    changed = true;
+    CHECK("fresh reverb is 0", runtime_take_reverb(&changed) == 0.0f && changed == false);
+
+    // A landed setter must flip the seq so the next take reports it (scrub/reverb)
+    // and a plain atomic store must be visible immediately (pitch).
+    runtime_set_scrub(123);
+    CHECK("scrub setter lands", runtime_take_scrub(&changed) == 123 && changed == true);
+    CHECK("scrub take clears the change flag", runtime_take_scrub(&changed) == 123 && changed == false);
+    runtime_set_pitch(7);
+    CHECK("pitch setter lands", runtime_pitch() == 7);
+    runtime_set_reverb(0.35f);
+    CHECK("reverb setter lands", runtime_take_reverb(&changed) == 0.35f && changed == true);
+    CHECK("reverb take clears the change flag", runtime_take_reverb(&changed) == 0.35f && changed == false);
+
+    // Leave the host process's runtime at defaults for later tasks/tests.
+    runtime_set_pitch(0);
+    runtime_set_scrub(0);
+    runtime_set_reverb(0.0f);
+    runtime_take_scrub(&changed);
+    runtime_take_reverb(&changed);
+
+    const ps_cfg_t cfg = { .n = 4096, .k = 8, .decim = 4, .channels = 2, .sample_rate = 44100 };
+    const ps_alloc_t mem = { .alloc = malloc, .release = free };
+    ps_t *ps = ps_new(&cfg, &mem);
+    CHECK("controls engine allocs", ps != NULL);
+    if (!ps) return;
+    CHECK("fresh ps scrub is 0", ps_scrub(ps) == 0);
+    CHECK("fresh ps pitch is 0", ps_pitch(ps) == 0);
+
+    ps_set_scrub(ps, -5);
+    CHECK("scrub clamps below 0", ps_scrub(ps) == 0);
+    ps_set_scrub(ps, cfg.n + 1);
+    CHECK("scrub clamps to n", ps_scrub(ps) == cfg.n);
+
+    ps_set_pitch(ps, 50);
+    CHECK("pitch clamps to +24", ps_pitch(ps) == 24);
+    ps_set_pitch(ps, -50);
+    CHECK("pitch clamps to -24", ps_pitch(ps) == -24);
+    ps_free(ps);
+}
+
 // Task 13: golden test against the numpy reference (tools/tests/gen_reference.py
 // wrote the committed testdata): the engine at the reference configuration
 // (decim 1, stretch 8) must track an independent numpy implementation of the same
@@ -705,6 +755,7 @@ int main(int argc, char **argv)
     test_ps_energy();
     test_ps_params();
     test_ps_freeze_decim();
+    test_new_control_defaults();
     test_decor();
     test_ps_golden(argc > 1 ? argv[1] : "tools/tests/testdata");
     printf("dsp units: %d passed, %d failed\n", pass, fail);

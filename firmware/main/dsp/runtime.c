@@ -13,6 +13,14 @@ static atomic_int s_spread_seq, s_spread_taken;
 static volatile float s_spread_req = 0.5f;
 static atomic_int s_tone_seq, s_tone_taken;
 static volatile float s_tone_req;
+// Frozen-grain slots (inert in Task 1): scrub/reverb reuse the seq+value pattern
+// above so a knob detent is applied once; pitch is read every frozen step, so a
+// plain atomic is enough. Zero-initialised like every other slot here.
+static atomic_int s_scrub_seq, s_scrub_taken;
+static volatile int s_scrub_req;
+static atomic_int s_pitch;
+static atomic_int s_reverb_seq, s_reverb_taken;
+static volatile float s_reverb_req;
 
 void runtime_set_stretch(float s)
 {
@@ -61,4 +69,33 @@ float runtime_take_tone(bool *changed)
     const int seq = atomic_load(&s_tone_seq);
     *changed = atomic_exchange(&s_tone_taken, seq) != seq;
     return s_tone_req;
+}
+
+void runtime_set_scrub(int frames)
+{
+    s_scrub_req = frames;
+    atomic_fetch_add(&s_scrub_seq, 1);
+}
+int runtime_take_scrub(bool *changed)
+{
+    const int seq = atomic_load(&s_scrub_seq);
+    *changed = atomic_exchange(&s_scrub_taken, seq) != seq;
+    return s_scrub_req;
+}
+
+void runtime_set_pitch(int semi) { atomic_store(&s_pitch, semi); }
+int runtime_pitch(void) { return atomic_load(&s_pitch); }
+
+void runtime_set_reverb(float v)
+{
+    if (v < 0) v = 0;
+    if (v > 1) v = 1;
+    s_reverb_req = v;
+    atomic_fetch_add(&s_reverb_seq, 1);
+}
+float runtime_take_reverb(bool *changed)
+{
+    const int seq = atomic_load(&s_reverb_seq);
+    *changed = atomic_exchange(&s_reverb_taken, seq) != seq;
+    return s_reverb_req;
 }

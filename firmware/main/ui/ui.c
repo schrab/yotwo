@@ -25,13 +25,18 @@ static int s_stretch_idx = 6;  // index into the stretch table
 static int s_window_idx = 1;   // index into the window table
 
 // The right knob's active parameter: click cycles, turn adjusts (R47, R56).
-enum { P_STRE, P_WIND, P_SPRD, P_TONE, P_VOLU, P_TRAC, P_N };
-static const char *const P_NAME[P_N] = { "SLOW", "WIND", "SPRD", "TONE", "VOLU", "TRAC" };
+// PITC/REVB are inert here in Task 1 (Tasks 3/4 wire their turn handlers); freeze
+// selects PITC and restores the saved entry on exit.
+enum { P_STRE, P_WIND, P_SPRD, P_TONE, P_VOLU, P_TRAC, P_PITC, P_REVB, P_N };
+static const char *const P_NAME[P_N] = { "SLOW", "WIND", "SPRD", "TONE", "VOLU", "TRAC", "PITC", "REVB" };
 static int s_param = P_STRE;
+static int s_saved_param = P_STRE; // the active entry before freeze, restored on exit
 static float s_spread = 0.5f;  // engine-neutral, matches ps_new's defaults
 static float s_tone;           // engine default: no magnitude floor
 static int s_volume = 60;      // matches pipeline_task's boot level
 static int s_track = 1;        // 1-based track number, shown and handed to the feeder
+static int s_pitch;            // semitones, UI mirror; the engine slot is inert until Task 3
+static float s_reverb;         // 0..1, UI mirror; the engine slot is inert until Task 4
 static bool s_battery_view;    // the power press's overlay; any knob event clears it (R58)
 
 static const int STRETCH[] = { 1, 2, 3, 5, 8, 12, 16, 20, 26, 32, 40 };
@@ -80,10 +85,15 @@ static void draw(void)
             const int cnt = file_track_count();
             if (cnt > 9) snprintf(line, sizeof(line), "9+");   // "1/2" would not fit
             else snprintf(line, sizeof(line), "%d/%d", s_track, cnt);
+        } else if (s_param == P_PITC) {
+            // semitones, zero-signed: 0 / +12 / -7, always within 4 chars
+            if (s_pitch > 0) snprintf(line, sizeof(line), "+%d", s_pitch);
+            else snprintf(line, sizeof(line), "%d", s_pitch);
         } else {
-            // spread/tone as ".dd" — leading zero dropped for a stable width;
-            // integer split, so no float printf dependency
-            const float v = s_param == P_SPRD ? s_spread : s_tone;
+            // spread/tone/reverb as ".dd" — leading zero dropped for a stable
+            // width; integer split, so no float printf dependency
+            const float v = s_param == P_SPRD ? s_spread :
+                            (s_param == P_REVB ? s_reverb : s_tone);
             snprintf(line, sizeof(line), "%d.%02d", (int)v, (int)(v * 100.0f + 0.5f) % 100);
             if (line[0] == '0') memmove(line, line + 1, strlen(line));
         }
@@ -192,7 +202,25 @@ static void ui_task(void *arg)
             s_param = p;
             break;
         }
-        case UI_EV_L_PRESS: s_battery_view = false; runtime_toggle_freeze(); break;
+        case UI_EV_L_PRESS: {
+            s_battery_view = false;
+            runtime_toggle_freeze();
+            // Freeze side effects are UI-local (builder resolution 2): entering
+            // selects PITC so both frozen controls are live without cycling;
+            // leaving restores the saved entry and zeroes pitch/scrub. Reverb is
+            // independent of freeze and deliberately survives. Audio applies the
+            // runtime requests in Task 2/3; here they are inert state only.
+            if (runtime_frozen()) {
+                s_saved_param = s_param;
+                s_param = P_PITC;
+            } else {
+                s_param = s_saved_param;
+                s_pitch = 0;
+                runtime_set_pitch(0);
+                runtime_set_scrub(0);
+            }
+            break;
+        }
         case UI_EV_L_HOLD:  s_battery_view = false; runtime_set_pause(!runtime_pause()); break;
         case UI_EV_POWER_PRESS:
             s_battery_view = !s_battery_view;   // R58

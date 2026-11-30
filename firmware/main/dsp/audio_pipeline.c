@@ -75,6 +75,16 @@ static void tone_render(float *out, int frames)
 static void pipeline_task(void *arg)
 {
     (void)arg;
+    // Xtensa FCR: enable FTZ (bit 14) and DAZ (bit 15) at audio-task entry so the
+    // decaying allpass/delay states of the end-of-chain reverb (Task 4) flush
+    // underflow to zero instead of trapping into denormal microcode. This is a
+    // read-modify-write: the FCR also carries the float rounding mode and other
+    // bits the rest of the DSP path relies on (Review Focus 5). rur/wur are the
+    // user-register accessors for FCR (ur 232) on this core.
+    uint32_t fcr;
+    __asm__ __volatile__("rur.FCR %0" : "=a"(fcr));
+    fcr |= (1u << 14) | (1u << 15);
+    __asm__ __volatile__("wur.FCR %0" :: "a"(fcr));
     static float block[BLOCK * 2];          // internal: converted and written every loop
     static int16_t pcm[BLOCK * 2];
     s_out = ring_new(OUT_FRAMES, 8, dsp_malloc_internal);

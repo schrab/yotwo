@@ -16,6 +16,12 @@ bool runtime_pause(void);
 void runtime_set_spread(float v);      // clamped 0..1
 void runtime_set_tone(float v);        // clamped 0..1
 bool runtime_frozen(void);             // the freeze state, for the status draw
+// Frozen-grain controls (inert in Task 1). Scrub uses the seq-counter pattern;
+// pitch is a plain atomic int (applied every frozen step, no edge needed).
+void runtime_set_scrub(int frames);
+void runtime_set_pitch(int semi);      // clamped -24..24 by the UI
+int runtime_pitch(void);
+void runtime_set_reverb(float v);      // clamped 0..1
 
 // Audio task only:
 float runtime_take_stretch(void);
@@ -23,3 +29,5 @@ int runtime_take_window(void);         // returns and clears the request (0 = no
 bool runtime_take_freeze(void);        // returns and clears the request
 float runtime_take_spread(bool *changed);   // *changed when a set landed since the last take
 float runtime_take_tone(bool *changed);
+int runtime_take_scrub(bool *changed);     // seq-counter; *changed on a new set
+float runtime_take_reverb(bool *changed);  // seq-counter; *changed on a new set
