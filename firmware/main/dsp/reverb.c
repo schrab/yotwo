@@ -53,6 +53,16 @@ _Static_assert(DEL2_BASE + DEL_LEN <= RB_RING, "reverb delay slices overrun the 
 #define RB_READ   4800.0f  // nominal tap inside DEL_LEN (= 5000)
 #define RB_Q      4096.0f  // 12-bit fixed point: +-8.0 full scale
 
+// Full-wet output trim. Host probe (original C, 512-frame blocks, 440 Hz sine,
+// 4000 blocks, amplitude 0.2 -> peak 1.0939 and 0.7 -> peak 3.8539) measured
+// ~5.5x gain on the wet path; the pipeline's x0.5 then 0.7*tanh(v/0.7) clip
+// saturates on that peak and crackles (owner: worse at full wet). Trim ONLY
+// the two wet outputs at the final mix: RB_OUT's 2.0 makeup and RB_KRT's 0.6
+// feedback live inside the loops and set their level and ~1.5 s RT60, so
+// changing them would alter the reverb's character; a post-loop scale leaves
+// loop behaviour untouched and bypass at amount 0 stays bit-identical.
+#define RB_WET_SCALE 0.18f    // 1/5.5: full wet ~= unity against the dry signal
+
 #define RB_SMEAR_OFF   65.0f   // AP1 smear tap centre, in frames
 #define RB_SMEAR_DEPTH 59.0f   // LFO excursion, in frames: pos 6..124
 // rb_interp reads i and i+1, so even when pos lands on an integer at the +1
@@ -228,7 +238,7 @@ void reverb_process(reverb_t *rb, float *io, int frames, float amount)
             rb_allpass(&c, DAP1A_BASE, DAP1A_LEN, -RB_KAP);
             rb_allpass(&c, DAP1B_BASE, DAP1B_LEN, RB_KAP);
             rb_write(&c, DEL1_BASE, 0, RB_OUT);
-            const float wet_l = c.acc;
+            const float wet_l = c.acc * RB_WET_SCALE;
 
             // Loop B -> right, tapped from loop A's delay: naturally decorrelated.
             c.acc = apout;
@@ -237,7 +247,7 @@ void reverb_process(reverb_t *rb, float *io, int frames, float amount)
             rb_allpass(&c, DAP2A_BASE, DAP2A_LEN, RB_KAP);
             rb_allpass(&c, DAP2B_BASE, DAP2B_LEN, -RB_KAP);
             rb_write(&c, DEL2_BASE, 0, RB_OUT);
-            const float wet_r = c.acc;
+            const float wet_r = c.acc * RB_WET_SCALE;
 
             const float dry_l = s[0], dry_r = s[1];
             s[0] = dry_l + amount * (wet_l - dry_l);

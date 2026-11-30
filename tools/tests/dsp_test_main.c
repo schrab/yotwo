@@ -1032,6 +1032,49 @@ static void test_reverb(void)
     reverb_free(rb);
 }
 
+// Fix round 2: full wet had ~5.5x gain (440 Hz, amplitude 0.7 -> peak 3.85),
+// which drove the pipeline's tanh soft clip into hard saturation and crackled.
+// Pin unity-ish full-wet level and sample continuity; the sine's own adjacent
+// step is ~0.044, so anything near the old probe's 0.226 is a discontinuity.
+static void test_reverb_gain(void)
+{
+    reverb_t *rb = reverb_new();
+    CHECK("gain reverb allocs", rb != NULL);
+    if (!rb) return;
+    enum { N = 512, BLOCKS = 1200, SETTLE = 200 };
+    static float io[N * 2];
+    const float step = 2.0f * 3.14159265f * 440.0f / 44100.0f;
+    float phase = 0.0f, peak = 0.0f, max_step = 0.0f;
+    float prev_l = 0.0f, prev_r = 0.0f;   // per channel: L and R decorrelate by design
+    for (int b = 0; b < BLOCKS; b++) {
+        for (int i = 0; i < N; i++) {
+            const float v = 0.7f * sinf(phase);
+            phase += step;
+            if (phase >= 2.0f * 3.14159265f) phase -= 2.0f * 3.14159265f;
+            io[2 * i] = v; io[2 * i + 1] = v;
+        }
+        reverb_process(rb, io, N, 1.0f);
+        if (b >= SETTLE) {
+            for (int i = 0; i < N; i++) {
+                const float l = io[2 * i], r = io[2 * i + 1];
+                if (fabsf(l) > peak) peak = fabsf(l);
+                if (fabsf(r) > peak) peak = fabsf(r);
+                // Step within each channel, including the block boundary.
+                const float dl = fabsf(l - prev_l), dr = fabsf(r - prev_r);
+                if (dl > max_step) max_step = dl;
+                if (dr > max_step) max_step = dr;
+                prev_l = l; prev_r = r;
+            }
+        } else {
+            prev_l = io[N * 2 - 2]; prev_r = io[N * 2 - 1];
+        }
+    }
+    printf("reverb gain: peak = %f, max step = %f\n", peak, max_step);
+    CHECK("full wet stays near unity gain (<= 1.1)", peak <= 1.1f);
+    CHECK("full wet has no sample-level discontinuity", max_step < 0.12f);
+    reverb_free(rb);
+}
+
 int main(int argc, char **argv)
 {
     test_ring();
@@ -1049,6 +1092,7 @@ int main(int argc, char **argv)
     test_ps_pitch_shift();
     test_decor();
     test_reverb();
+    test_reverb_gain();
     test_ps_golden(argc > 1 ? argv[1] : "tools/tests/testdata");
     printf("dsp units: %d passed, %d failed\n", pass, fail);
     return fail != 0;
