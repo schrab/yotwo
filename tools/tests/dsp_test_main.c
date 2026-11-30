@@ -935,9 +935,34 @@ static void test_reverb(void)
     if (!rb) return;
     // Review round 1: rb_interp reads both i and i+1. With the old 67 + 60
     // tap, pos lands exactly on 127.0f at the +1 LFO peak, so i+1 == 128
-    // (AP2's live head) instead of staying inside AP1's 0..126 slice.
+    // (AP2's live head) instead of staying inside AP1's slice. Compare against
+    // the actual (round-5 scaled) AP1 length so an unscaled tap is caught.
+    const reverb_geometry_t g = reverb_geometry();
     CHECK("AP1 smear interpolation stays inside its slice",
-          reverb_smear_last_index() <= 126);
+          reverb_smear_last_index() <= g.ap1_len - 1);
+    // Fix round 5: the ring shrank to 24 KB and every line/tap was scaled 3/4.
+    // Pin the scaled bounds here rather than relying on the on-target listen.
+    CHECK("scaled LFO delay taps stay inside their slice",
+          g.delay_tap_last < g.delay_len);
+    CHECK("last ring slot stays inside RB_RING",
+          g.last_slot < g.ring_slots);
+    // 12288 = 3×4096 is not a power of two: the old "& (RB_RING-1)" wrap
+    // aliased slots and produced audible steps. Check the exact modulo at
+    // representative write pointers, tap bases and LFO offsets.
+    int wrap_bad = 0;
+    for (int wp = 0; wp < g.ring_slots; wp += 373) {
+        for (int base = 0; base <= g.delay2_base; base += 1021) {
+            const int offs[2] = { 0, g.delay_tap_last };
+            for (int k = 0; k < 2; k++) {
+                if (reverb_slot_index(wp, base, offs[k]) !=
+                    (wp + base + offs[k]) % g.ring_slots) wrap_bad++;
+            }
+        }
+    }
+    CHECK("24 KB ring indexes exactly modulo 12288", wrap_bad == 0);
+    printf("reverb geometry: ring = %d, last slot = %d, smear last = %d, lfo tap last = %d/%d\n",
+           g.ring_slots, g.last_slot, reverb_smear_last_index(),
+           g.delay_tap_last, g.delay_len);
     enum { N = 512, SECONDS = 2, LAST_INPUT = 16, SILENT_BLOCKS = SECONDS * 44100 / N };
     static float in[N * 2], out[N * 2], o0[N * 2], o5[N * 2], o1[N * 2];
 

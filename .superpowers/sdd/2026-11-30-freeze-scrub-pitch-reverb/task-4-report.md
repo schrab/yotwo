@@ -339,3 +339,96 @@ R68's yield, 150 ms gate, SCRB/PITC and `tools/backup.sh` were all left untouche
    appear, stop and report — do not tune from host numbers.
 
 No hardware was flashed by this fix round.
+
+## Fix round 5 — 24 KB internal ring, delay network scaled 3/4 (host/build DONE; target gate controller-owned)
+
+**Status.** Host and build work complete; no hardware was flashed. The owner chose alternative 1 from round 4: shrink the ring to 24 KB and scale the whole delay network so the n4096 engine and the reverb coexist in internal RAM. Engine-first allocation order (`reverb_new()` still after `ps_new()`), internal RAM (R6), the 0.5/0.3 Hz LFOs, all coefficients, round-1 smear fix, round-2 `RB_WET_SCALE 0.18f`, amount-0 true bypass and clear-on-reengage, FTZ/DAZ and R68's yield are untouched. The owner accepted the ~25% shorter tail (~1.1 s RT60).
+
+### Constants table (before → after)
+
+| Constant | Round 1-4 | Round 5 |
+|---|---|---|
+| `RB_RING` | 16384 slots / 32 KB | **12288 slots / 24 KB** |
+| AP1 `BASE` / `LEN` | 0 / 127 | 0 / **95** |
+| AP2 | 128 / 199 | **96** / **149** |
+| AP3 | 328 / 277 | **245** / **208** |
+| AP4 | 606 / 421 | **453** / **316** |
+| DAP1A | 1028 / 1199 | **769** / **899** |
+| DAP1B | 2228 / 1483 | **1668** / **1112** |
+| DEL `LEN` / DEL1 `BASE` | 5000 / 3712 | **3750** / **2780** |
+| DAP2A | 8713 / 1291 | **6530** / **968** |
+| DAP2B | 10005 / 1063 | **7498** / **797** |
+| DEL2 `BASE` | 11069 | **8295** |
+| last ring slot used | 16068 | **12044** (< 12288) |
+| AP1 head write | 100 | **75** (`AP1_HEAD`) |
+| `RB_SMEAR_OFF` / `RB_SMEAR_DEPTH` | 65 / 59 | **49 / 44** (pos 5..93, worst `i+1` = 94 = AP1_LEN−1) |
+| `RB_READ` / `RB_DEPTH` | 4800 / 80 | **3600 / 60** (worst `i+1` = 3661 < DEL_LEN 3750) |
+| `RB_LFO1` / `RB_LFO2` | 0.5 / 0.3 Hz | unchanged |
+| `RB_KAP` / `RB_KLP` / `RB_KRT` / `RB_OUT` / `RB_GAIN` / `RB_WET_SCALE` | 0.625 / 0.7 / 0.6 / 2.0 / 0.5 / 0.18 | unchanged |
+
+Every line's base from AP2 onward is the previous base + its scaled length; AP1 alone keeps a one-slot guard before AP2 because its smear tap is the only one that can read one slot past its own slice. New `_Static_assert`s bound every slice against the next base, both interpolation taps (including the `i+1` neighbour) against their line, the AP1 head write, and the last slot against `RB_RING`.
+
+### Memory arithmetic
+
+```
+engine (n4096, k8, 2ch, from ps.c):  119004 B   (118816 buffers + ps_t + headers)
+reverb ring: 12288 × uint16 =         24576 B
+reverb hot struct + malloc headers:  ~    64 B
+                                     ---------
+combined need:                       ~143644 B
+internal free at ps_new (target):     146623 B
+margin:                               ~  2979 B
+```
+
+Both allocations fit with either order; the proven engine-first order is kept so `ps_new` can never be starved.
+
+### Non-power-of-two ring trap (found and fixed during this round)
+
+12288 = 3×4096 is **not** a power of two, so the old `& (RB_RING-1)` indexing (and a first attempt that masked with the next power of two then subtracted once) aliased ring slots and produced large signal steps. `rb_index()` now wraps by two conditional subtracts, exact for every tap sum because a static assert bounds those sums below `2*RB_RING`; `c.wp` decrements with an explicit `c.wp ? c.wp-1 : RB_RING-1`. This was caught by the round-2 gain test, not by a guess.
+
+### Covering tests and build (commands + output)
+
+RED — scaled constants but the old bitmask wrap still in place:
+```
+$ tools/tests/dsp_units.sh
+reverb gain: peak = 1.047062, max step = 0.957250
+FAIL: full wet has no sample-level discontinuity
+dsp units: 131 passed, 1 failed
+EXIT:1
+```
+RED — after a single-subtract wrap through the next power of two:
+```
+reverb gain: peak = 1.013323, max step = 0.669312
+FAIL: full wet has no sample-level discontinuity
+dsp units: 131 passed, 1 failed
+EXIT:1
+```
+GREEN — exact modulo, plus the new wrap/geometry checks:
+```
+$ tools/tests/run_all.sh
+reverb geometry: ring = 12288, last slot = 12044, smear last = 94, lfo tap last = 3661/3750
+reverb: ghost on re-engage = 0
+reverb: tail after 2 s = 0
+reverb: mix between 1024/1024, strict 1024, differing 1023
+reverb gain: peak = 0.978135, max step = 0.038368
+ps golden: wcount = 656, mean band corr = 0.940134
+dsp units: 133 passed, 0 failed
+ALL PASSED
+SUITE_EXIT:0
+
+$ tools/idf.sh build
+Generated .../firmware/build/yotwo.bin
+yotwo.bin binary size 0x6b4c0 bytes. Smallest app partition is 0x3c0000 bytes. 0x354b40 bytes (89%) free.
+Project build complete.
+BUILD_EXIT:0                      # zero warnings, zero errors
+```
+130 → 133 checks (last slot inside `RB_RING`, LFO taps inside `DEL_LEN`, exact modulo at wrap boundaries); the round-1 smear assertion is now checked against the scaled `AP1_LEN`, so it cannot pass vacuously. Gain/smear assertions, golden correlation 0.940134 and all earlier suites stay green. The pre-existing uncommitted edits to the plan and spec files were left untouched; `tools/backup.sh` untouched.
+
+### Controller on-target checks (required to close this fix)
+
+1. Boot capture shows `engine: paulstretch n4096 k8 d4` (NOT `engine: tone`) and no `paulstretch did not start (memory?)` line.
+2. Boot capture has NO `reverb did not start (memory?); staying dry`; internal free is ~24 KB below the dry build (8 KB less than the 32 KB-ring build).
+3. At stretch 1× with reverb on (amount 1), the micro-dropouts and post-drop level spikes are gone and the UI stays responsive while turning knobs.
+4. Listen at amount 0 / 0.3 / 1, live and frozen, pitch off and on; 10 s stats lines show underruns 0 with no task_wdt/reset. If underruns or WDT appear, stop and report — do not tune from host numbers.
+
+No hardware was flashed by this fix round.

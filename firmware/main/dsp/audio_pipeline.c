@@ -131,9 +131,11 @@ static void pipeline_task(void *arg)
         ps = ps_new(&cfg, &mem);
         if (!ps) ESP_LOGE(TAG, "paulstretch did not start (memory?)");
     }
-    // End-of-chain reverb (Task 4): the 32 KB packed ring and the small hot
+    // End-of-chain reverb (Task 4): the 24 KB packed ring and the small hot
     // state both live in internal RAM — PSRAM contends with the 1x feeder and
-    // caused on-target micro-dropouts. Created AFTER the engine so a reverb
+    // caused on-target micro-dropouts. Round 5 shrank the ring from 32 KB and
+    // scaled its delay network by 3/4 so it fits alongside the ~119 KB engine
+    // in the ~146.6 KB available. Created AFTER the engine so a reverb
     // allocation cannot starve ps_new into the tone fallback (the engine's
     // ola/fftbuf need 16 KB contiguous internal blocks). A reverb failure is
     // non-fatal: reverb_process is NULL-safe, so the player simply stays dry.
